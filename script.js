@@ -15,22 +15,21 @@ const createBudgetModel = function(categories, priorities) {
   const fail = (text, field) => { const error = new Error(text); error.field = field; throw error; };
   const int = (value) => { if (!Number.isSafeInteger(value)) fail('Сумма слишком велика для точного расчёта.'); return value; };
   const sum = (values) => values.reduce((a,b) => int(a+b),0);
-  const money = (value) => (value / 100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const money = (value) => Number.isSafeInteger(value) ? (value / 100).toLocaleString('ru-RU',{maximumFractionDigits:value%100 ? 2 : 0})+' ₸' : '—';
   const percent = (value) => value.toLocaleString('ru-RU',{maximumFractionDigits:2}) + '%';
   const date = (value = new Date()) => `${String(value.getFullYear()).padStart(4,'0')}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`;
   const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !value.startsWith('0000') && date(new Date(value+'T12:00:00')) === value;
   const shift = (value, days) => { const d = new Date(value+'T12:00:00'); d.setDate(d.getDate()+days); return date(d); };
   const displayDate = (value) => value.split('-').reverse().join('.');
   const amount = (text, zero=false, signed=false) => {
-    const value = String(text).trim().replace(',','.');
-    if (!(signed ? /^-?\d+(?:\.\d{1,2})?$/ : /^\d+(?:\.\d{1,2})?$/).test(value)) return null;
-    const [whole,fraction=''] = value.replace('-','').split('.');
-    const result = (Number(whole)*100 + Number(fraction.padEnd(2,'0'))) * (value.startsWith('-') ? -1 : 1);
+    const value = String(text).trim().replace(/[\s\u00a0\u202f]/g,'');
+    if (!(signed ? /^-?\d+$/ : /^\d+$/).test(value)) return null;
+    const result = Number(value)*100;
     return Number.isSafeInteger(result) && (signed || (zero ? result>=0 : result>0)) ? result : null;
   };
   const uid = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const timestamp = state => [...state.operations,...state.goals].reduce((latest,item)=>Math.max(latest,item.createdAt||0),Date.now()) + 1;
-  const empty = () => ({version:2,accounts:[{id:'general',name:'Общий',initial:0}],debts:[],assets:[],goals:[],operations:[]});
+  const timestamp = state => [...state.operations,...state.goals].reduce((latest,item)=>Math.max(latest,item.createdAt||0),Math.max(Date.now(),state.counterSince||0)) + 1;
+  const empty = () => ({version:2,projectName:'Мой бюджет',participants:[{id:'viktor',name:'Виктор'}],currentParticipant:'viktor',counterSince:0,accounts:[{id:'general',name:'Общий',initial:0}],debts:[],assets:[],goals:[],operations:[]});
   const suggested = (category, subcategory) => priorities[category.name === 'Продукты и питание' && ['Кафе','Рестораны','Доставка еды'].includes(subcategory) ? 2 : category.priority];
   const budgetEntries = (ops) => ops.flatMap(op => {
     if (['income','expense'].includes(op.type)) return [op];
@@ -71,20 +70,22 @@ const createBudgetModel = function(categories, priorities) {
       if (op.date>until || (exclusive && op.date===until)) continue;
       const g=op.goal && state.goals.find(g=>g.id===op.goal);
       if (op.type==='allocation') {
-        if (op.cents>0 && int(reserved(op.account)+op.cents)>accounts[op.account]) fail('На счёте недостаточно свободных денег для начального распределения по целям.','initial');
+        if (op.cents>0 && int(reserved(op.account)+op.cents)>accounts[op.account]) fail('Недостаточно денег для начального распределения цели «'+g.name+'».','initial');
         goals[g.id]=op.cents;
         continue;
       }
       if (g && g.startDate && op.date<g.startDate) fail('Операция с целью не может быть раньше создания цели.','date');
-      if (['repay','collect'].includes(op.type) && debts[op.debt]<op.cents) fail('Погашение превышает остаток долга на дату операции.','amount');
-      if (op.type==='sell' && assets[op.asset]<op.cost) fail('Себестоимость продажи превышает вложения на дату операции.','cost');
+      const label=op.subcategory||state.debts.find(d=>d.id===op.debt)?.name||state.assets.find(a=>a.id===op.asset)?.name||g?.name;
+      const describe = `${types[op.type]}${label?' «'+label+'»':''} от ${displayDate(op.date)}, ${money(op.cents)}.`;
+      if (['repay','collect'].includes(op.type) && debts[op.debt]<op.cents) fail('Погашение превышает остаток долга. '+describe,'amount');
+      if (op.type==='sell' && assets[op.asset]<op.cost) fail('Себестоимость продажи превышает вложения. '+describe,'cost');
       if (g && op.type==='withdraw') {
-        if (goals[g.id]<op.cents) fail('Снятие превышает накопления цели на дату операции.','amount');
+        if (goals[g.id]<op.cents) fail('Снятие превышает накопления цели «'+g.name+'». '+describe,'amount');
         goals[g.id]=int(goals[g.id]-op.cents);
       }
       if (outgoing.includes(op.type) || transfers.includes(op.type)) {
         const after=int(accounts[op.account]-op.cents);
-        if (reserved(op.account)>0 && after<reserved(op.account)) fail('Эти деньги закреплены за целями. Сначала снимите нужную сумму с цели.','amount');
+        if (reserved(op.account)>0 && after<reserved(op.account)) fail('Деньги закреплены за целями. Сначала снимите нужную сумму с цели. '+describe,'amount');
         accounts[op.account]=after;
       } else accounts[op.account]=int(accounts[op.account]+op.cents);
       if (transfers.includes(op.type)) accounts[op.to]=int(accounts[op.to]+op.cents);
@@ -98,9 +99,20 @@ const createBudgetModel = function(categories, priorities) {
     return {accounts,debts,assets,goals};
   };
   const validate = (state) => {
-    if (!state || state.version!==2 || !['accounts','debts','assets','goals','operations'].every(k=>Array.isArray(state[k]))) fail('Неверный формат данных бюджета.');
+    if (!state || state.version!==2 || !['accounts','debts','assets','goals','operations','participants'].every(k=>Array.isArray(state[k]))) fail('Неверный формат данных бюджета.');
+    if (typeof state.projectName!=='string' || !state.projectName.trim() || state.projectName.length>80) fail('Название проекта: от 1 до 80 символов.','projectName');
+    if (!state.participants.length || !state.participants.some(p=>p.id===state.currentParticipant)) fail('Выберите текущего участника.','currentParticipant');
+    if (!Number.isSafeInteger(state.counterSince) || state.counterSince<0) fail('Повреждена точка отсчёта счётчиков.');
+    if (state.resetPending!==undefined && typeof state.resetPending!=='boolean') fail('Повреждена отметка сброса.');
+    const participantNames=new Set();
+    for (const p of state.participants) {
+      if (typeof p.name!=='string' || !p.name.trim() || p.name.trim().length>50) fail('Имя участника: от 1 до 50 символов.','name');
+      const normalized=p.name.trim().toLocaleLowerCase('ru-RU');
+      if (participantNames.has(normalized)) fail('Участник с таким именем уже есть.','name');
+      participantNames.add(normalized);
+    }
     const ids=new Set();
-    for (const list of [state.accounts,state.debts,state.assets,state.goals,state.operations]) for (const item of list) {
+    for (const list of [state.accounts,state.debts,state.assets,state.goals,state.operations,state.participants]) for (const item of list) {
       if (!item || typeof item.id!=='string' || !item.id || ids.has(item.id)) fail('Повреждён идентификатор записи.');
       ids.add(item.id);
     }
@@ -123,6 +135,7 @@ const createBudgetModel = function(categories, priorities) {
       if (!validDate(op.date)) fail('Укажите корректную дату.','date');
       if (!Number.isSafeInteger(op.createdAt) || typeof op.comment!=='string') fail('Повреждены данные операции.');
       if (!has('accounts',op.account)) fail('Выберите счёт.','account');
+      if (!has('participants',op.participant)) fail('Выберите участника.','participant');
       if (transfers.includes(op.type) && (!has('accounts',op.to) || op.to===op.account)) fail('Выберите другой счёт получения.','to');
       if (['income','expense'].includes(op.type)) {
         const cat=(op.type==='income'?incomeCategories:categories).find(c=>c.name===op.category);
@@ -148,23 +161,52 @@ const createBudgetModel = function(categories, priorities) {
   const commit = (storage,next) => { validate(next); storage.setItem(KEY,JSON.stringify(next)); return next; };
   const load = (storage) => {
     const current=storage.getItem(KEY);
-    if (current!==null) return validate(JSON.parse(current));
+    if (current!==null) {
+      const state=JSON.parse(current);
+      if (!state || typeof state!=='object') fail('Неверный формат данных бюджета.');
+      if (state.participants===undefined) {
+        const defaults=empty();
+        state.participants=defaults.participants;state.currentParticipant=defaults.currentParticipant;
+        state.projectName=defaults.projectName;state.counterSince=0;
+        if (!Array.isArray(state.operations)) fail('Повреждён журнал.');
+        state.operations=state.operations.map(op=>({...op,participant:'viktor'}));
+        commit(storage,state);
+      }
+      return validate(state);
+    }
     const state=empty(), legacy=storage.getItem('viktor-expenses-v1');
     if (legacy!==null) {
       const rows=JSON.parse(legacy);
       if (!Array.isArray(rows)) fail('Повреждено старое хранилище расходов.');
-      state.operations=rows.map((r,i)=>({...r,id:`legacy-${i}`,type:'expense',account:'general',createdAt:rows.length-i}));
+      state.operations=rows.map((r,i)=>({...r,id:`legacy-${i}`,type:'expense',account:'general',participant:'viktor',createdAt:rows.length-i}));
       commit(storage,state);
     }
     return validate(state);
   };
-  const add = (state,op) => validate({...state,operations:[{...op,id:uid(),createdAt:timestamp(state)},...state.operations]});
+  const add = (state,op) => validate({...state,operations:[{participant:state.currentParticipant,...op,id:uid(),createdAt:timestamp(state)},...state.operations]});
+  const editAmount = (state,id,cents) => {
+    if (!state.operations.some(op=>op.id===id)) fail('Запись не найдена.');
+    if (!Number.isSafeInteger(cents) || cents<=0 || cents%100) fail('Введите положительную сумму в целых тенге.','amount');
+    return validate({...state,operations:state.operations.map(op=>op.id===id?{...op,cents}:op)});
+  };
+  const removeOperation = (state,id) => {
+    if (!state.operations.some(op=>op.id===id)) fail('Запись не найдена.');
+    return validate({...state,operations:state.operations.filter(op=>op.id!==id)});
+  };
+  const resetCounters = state => validate({...state,counterSince:timestamp(state)});
+  const counters = state => { const ops=state.operations.filter(op=>op.createdAt>state.counterSince);return {count:ops.length,...stats(ops)}; };
+  const resetAll = storage => {
+    const next={...empty(),resetPending:true};
+    commit(storage,next); // This durable marker prevents legacy data from being imported again.
+    try { storage.removeItem('viktor-expenses-v1');delete next.resetPending;commit(storage,next);return next; }
+    catch (error) { error.pendingState={...next,resetPending:true};throw error; }
+  };
   const goalProgress = (g, saved, today=date()) => {
     const remaining=Math.max(0,g.target-saved), status=remaining===0?'Достигнута':g.deadline && g.deadline<today?'Срок прошёл':'Коплю';
     let monthly=null;
     if (g.deadline && g.deadline>=today) {
       const months=(Number(g.deadline.slice(0,4))-Number(today.slice(0,4)))*12+Number(g.deadline.slice(5,7))-Number(today.slice(5,7))+1;
-      monthly=Math.ceil(remaining/months);
+      monthly=Math.ceil(remaining/100/months)*100;
     }
     return {saved,remaining,status,monthly,percent:saved/g.target*100};
   };
@@ -194,7 +236,7 @@ const createBudgetModel = function(categories, priorities) {
     for (const op of ops) { const key=daily?op.date:op.date.slice(0,7); bins.get(key)?.push(op); }
     return [...bins].map(([key,rows])=>({key,...stats(rows)}));
   };
-  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,goalProgress,reportRange,previousRange,dynamics};
+  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics};
 };
 
 const Budget = (() => {
@@ -217,6 +259,94 @@ const Budget = (() => {
 return createBudgetModel(categories, priorities);
 })();
 
+// Minimal Office Open XML workbook in an uncompressed ZIP; no external dependencies.
+const BudgetExport = (() => {
+  const xml = value => String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+  const cash = cents => ({value:cents/100,style:cents%100?5:2});
+  const ratio = value => value===null?'Нет доходов':{value:value/100,style:3};
+  const day = value => value<'1900-03-01'?value:{value:(Date.parse(value+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000,style:4};
+  const reportSheets = (B,state,range,participant,title,daily) => {
+    const all=state.operations.filter(op=>!participant||op.participant===participant);
+    const ops=all.filter(op=>B.inRange(op,range.from,range.to));
+    const stats=B.stats(ops),previous=B.stats(all.filter(op=>B.inRange(op,range.previousFrom,range.previousTo)));
+    const scope=participant?state.participants.find(p=>p.id===participant)?.name:'Все участники';
+    const sheets=[];
+    const sheet=(name,headers,rows)=>sheets.push({name,rows:[[state.projectName],[title],[`${range.from} — ${range.to}`],[scope],[],headers,...rows]});
+    const comparison=(label,current,old)=>[[label+' — предыдущий период',cash(old)],[label+' — изменение',cash(current-old)],[label+' — изменение, %',old?{value:(current-old)/old,style:3}:'Нет базы для сравнения']];
+    sheet('Итоги',['Показатель','Значение'],[
+      ['С',day(range.from)],['По',day(range.to)],['Доходы',cash(stats.income)],['Расходы',cash(stats.expense)],['Результат',cash(stats.result)],['Доля остатка',ratio(stats.rate)],
+      ['Прибыль от продаж инвестиций',cash(stats.profit)],['Убытки от продаж инвестиций',cash(stats.loss)],['Результат с учётом убытков',cash(stats.adjusted)],
+      ['Предыдущий период',`${range.previousFrom} — ${range.previousTo}`],...comparison('Доходы',stats.income,previous.income),...comparison('Расходы',stats.expense,previous.expense),
+      ['Статус периода',range.to>B.date()?'Период ещё не завершён':'Завершён'],['Сравнение','С полным предыдущим календарным периодом'],['Данные',ops.length?'Фактические операции':'Операций нет']
+    ]);
+    const entries=B.budgetEntries(ops);
+    for (const type of ['income','expense']) {
+      const rows=[],total=stats[type==='income'?'income':'expense'];
+      for (const category of type==='income'?B.incomeCategories:B.categories) {
+        const cat=entries.filter(op=>op.type===type&&op.category===category.name);
+        const catSum=B.sum(cat.map(op=>op.cents));rows.push([category.name,'Всего',cash(catSum),{value:total?catSum/total:0,style:3}]);
+        for (const sub of category.items) {const value=B.sum(cat.filter(op=>op.subcategory===sub).map(op=>op.cents));rows.push([category.name,sub,cash(value),{value:total?value/total:0,style:3}]);}
+      }
+      sheet(type==='income'?'Доходы':'Расходы',['Категория','Подкатегория','Сумма','Доля'],rows);
+    }
+    sheet('Приоритеты',['Приоритет','Сумма','Доля'],B.priorities.map(priority=>{const cents=B.sum(entries.filter(op=>op.type==='expense'&&op.priority===priority).map(op=>op.cents));return [priority,cash(cents),{value:stats.expense?cents/stats.expense:0,style:3}];}));
+    sheet('Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?day(row.key):row.key,cash(row.income),cash(row.expense),cash(row.result)]));
+    const name=(list,id)=>state[list].find(item=>item.id===id)?.name||'';
+    sheet('Операции',['Дата','Вид','Сумма / выручка','Категория','Подкатегория','Приоритет','Участник','Со счёта / счёт','На счёт','Себестоимость','Комментарий','Долг / инвестиция / цель'],ops.map(op=>[
+      day(op.date),B.types[op.type],cash(op.cents),op.category||(op.type==='sell'?'Пассивный доход':''),op.subcategory||(op.type==='sell'?'Прибыль от продажи акций':''),op.priority||'',name('participants',op.participant),name('accounts',op.account),name('accounts',op.to),op.type==='sell'?cash(op.cost):'',op.comment,[name('debts',op.debt),name('assets',op.asset),name('goals',op.goal)].filter(Boolean).join(' · ')
+    ]));
+    if (!participant) {
+      const before=B.snapshot(state,range.from,true),after=B.snapshot(state,range.to),rows=[];
+      for (const [type,label] of Object.entries(B.types)) {const flow=B.flow(ops.filter(op=>op.type===type));rows.push([label,cash(flow.in),cash(flow.out)]);}
+      const flow=B.flow(ops);rows.push(['Всего без внутренних переводов',cash(flow.in),cash(flow.out)],[],['Остатки всего бюджета','На начало','На конец']);
+      for (const a of state.accounts) rows.push([a.name,cash(before.accounts[a.id]),cash(after.accounts[a.id])]);
+      rows.push(['Всего денег',cash(B.sum(Object.values(before.accounts))),cash(B.sum(Object.values(after.accounts)))]);
+      for (const direction of ['owe','owed']) {const debts=state.debts.filter(d=>d.direction===direction);rows.push([direction==='owe'?'Я должен':'Мне должны',cash(B.sum(debts.map(d=>before.debts[d.id]))),cash(B.sum(debts.map(d=>after.debts[d.id])))]);}
+      rows.push(['Инвестиции по себестоимости',cash(B.sum(Object.values(before.assets))),cash(B.sum(Object.values(after.assets)))]);
+      sheet('Движение денег',['Вид операции','Поступления','Списания'],rows);
+    }
+    return sheets;
+  };
+  const zip = entries => {
+    const encoder=new TextEncoder(),files=[],directory=[];let offset=0;
+    const table=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
+    const crc=bytes=>{let result=0xffffffff;for(const byte of bytes)result=table[(result^byte)&255]^(result>>>8);return (result^0xffffffff)>>>0;};
+    const header=size=>{const bytes=new Uint8Array(size);return {bytes,view:new DataView(bytes.buffer)};};
+    for (const [path,content] of entries) {
+      const name=encoder.encode(path),data=encoder.encode(content),checksum=crc(data),local=header(30+name.length),central=header(46+name.length);
+      local.view.setUint32(0,0x04034b50,true);local.view.setUint16(4,20,true);local.view.setUint16(6,0x0800,true);local.view.setUint16(12,0x21,true);local.view.setUint32(14,checksum,true);local.view.setUint32(18,data.length,true);local.view.setUint32(22,data.length,true);local.view.setUint16(26,name.length,true);local.bytes.set(name,30);
+      central.view.setUint32(0,0x02014b50,true);central.view.setUint16(4,20,true);central.view.setUint16(6,20,true);central.view.setUint16(8,0x0800,true);central.view.setUint16(14,0x21,true);central.view.setUint32(16,checksum,true);central.view.setUint32(20,data.length,true);central.view.setUint32(24,data.length,true);central.view.setUint16(28,name.length,true);central.view.setUint32(42,offset,true);central.bytes.set(name,46);
+      files.push(local.bytes,data);directory.push(central.bytes);offset+=local.bytes.length+data.length;
+    }
+    const size=directory.reduce((n,bytes)=>n+bytes.length,0),end=header(22);end.view.setUint32(0,0x06054b50,true);end.view.setUint16(8,entries.length,true);end.view.setUint16(10,entries.length,true);end.view.setUint32(12,size,true);end.view.setUint32(16,offset,true);
+    const result=new Uint8Array(offset+size+22);let cursor=0;for(const bytes of [...files,...directory,end.bytes]){result.set(bytes,cursor);cursor+=bytes.length;}return result;
+  };
+  const xlsx = sheets => {
+    const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const doc=body=>'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body;
+    const column = i => {let result='';for(i++;i;i=Math.floor((i-1)/26))result=String.fromCharCode(65+(i-1)%26)+result;return result;};
+    const entries=[
+      ['[Content_Types].xml',doc('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>')],
+      ['_rels/.rels',doc('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>')],
+      ['xl/workbook.xml',doc(`<workbook xmlns="${ns}" xmlns:r="${rel}"><bookViews><workbookView/></bookViews><sheets>`+sheets.map((s,i)=>`<sheet name="${xml(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>')],
+      ['xl/_rels/workbook.xml.rels',doc('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="${rel}/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+`<Relationship Id="rId${sheets.length+1}" Type="${rel}/styles" Target="styles.xml"/></Relationships>`)],
+      ['xl/styles.xml',doc(`<styleSheet xmlns="${ns}"><numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0 &quot;₸&quot;"/><numFmt numFmtId="165" formatCode="dd.mm.yyyy"/><numFmt numFmtId="166" formatCode="#,##0.00 &quot;₸&quot;"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6">`+[0,0,164,10,165,166].map((format,i)=>`<xf numFmtId="${format}" fontId="${i===1?1:0}" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>`).join('')+'<\/cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')]
+    ];
+    sheets.forEach((sheet,i)=>{
+      const maxColumns=Math.max(1,...sheet.rows.map(row=>row.length));
+      const cols=Array.from({length:maxColumns},(_,c)=>`<col min="${c+1}" max="${c+1}" width="${c===10?60:c===0?34:24}" customWidth="1"/>`).join('');
+      const rows=sheet.rows.map((row,r)=>`<row r="${r+1}">`+row.map((cell,c)=>{
+        const address=column(c)+(r+1),typed=cell&&typeof cell==='object',value=typed?cell.value:cell,style=typed?cell.style:(r===0||r===5?1:0);
+        if(typeof value==='number'){if(!Number.isFinite(value))throw new Error('Некорректное число в отчёте.');return `<c r="${address}" s="${style}"><v>${value}</v></c>`;}
+        return `<c r="${address}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(value??'')}</t></is></c>`;
+      }).join('')+'</row>').join('');
+      entries.push([`xl/worksheets/sheet${i+1}.xml`,doc(`<worksheet xmlns="${ns}"><dimension ref="A1:${column(maxColumns-1)}${sheet.rows.length}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="6" topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${rows}</sheetData><pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>`)]);
+    });
+    return zip(entries);
+  };
+  return {reportSheets,xlsx};
+})();
+
 // Интерфейс не использует сеть и выводит пользовательский текст через textContent.
 const startBudgetUI = function(B) {
   const $=id=>document.getElementById(id);
@@ -228,6 +358,7 @@ const startBudgetUI = function(B) {
   let state=B.empty(),readable=true;
   const storageMessage=message=>{$('storage-error').textContent=message;$('storage-error').hidden=false;};
   try {state=B.load(localStorage);} catch(error) {readable=false;storageMessage('Не удалось прочитать или перенести бюджет. Добавление приостановлено, исходные данные сохранены. '+error.message+' Проверьте доступ к хранилищу и обновите страницу.');}
+  if (state.resetPending) {readable=false;storageMessage('Сброс ещё не завершён. Старые данные не будут импортированы. В настройках нажмите «Завершить очистку».');}
   const clone=()=>JSON.parse(JSON.stringify(state));
   const persist=next=>{
     if(!readable)B.fail('Добавление приостановлено из-за ошибки хранилища.');
@@ -251,11 +382,16 @@ const startBudgetUI = function(B) {
     const form=el('form');form.noValidate=true;
     const grid=el('div','form-grid');form.append(grid);
     const controls={};
-    for(const d of definitions){controls[d.key]=field(grid,prefix+'-'+d.key,d.label,d.type||'text',d.items||[]);if(d.money)controls[d.key].input.inputMode='decimal';if(d.required)controls[d.key].input.required=true;}
+    for(const d of definitions){controls[d.key]=field(grid,prefix+'-'+d.key,d.label,d.type||'text',d.items||[]);if(d.money)controls[d.key].input.inputMode='numeric';if(d.required)controls[d.key].input.required=true;}
     const footer=el('div','form-footer'),submit=el('button','primary',label);submit.type='submit';
     const status=el('p','form-status');status.setAttribute('role','status');footer.append(submit,status);form.append(footer);
     $(host).append(form);
     const api={form,controls,value:key=>controls[key].input.value,show:(key,show)=>{controls[key].box.hidden=!show;controls[key].input.disabled=!show;},set:(key,value)=>{controls[key].input.value=value;},status};
+    api.clear=()=>{
+      for(const [key,c] of Object.entries(controls)){c.input.value=key==='date'?B.date():key==='initial'?'0':'';c.error.textContent='';c.input.removeAttribute('aria-invalid');}
+      status.textContent='';status.className='form-status';api.onClear?.();
+    };
+    footer.insertBefore(button('Очистить поля',()=>api.clear()),status);
     form.addEventListener('submit',event=>{
       event.preventDefault();status.textContent='';status.className='form-status';
       Object.values(controls).forEach(c=>{c.error.textContent='';c.input.removeAttribute('aria-invalid');});
@@ -270,7 +406,7 @@ const startBudgetUI = function(B) {
     });
     forms.push(api);return api;
   };
-  const moneyValue=(f,key,zero=false,signed=false)=>{const value=B.amount(f.value(key),zero,signed);if(value===null)B.fail('Введите '+(zero?'неотрицательную':'положительную')+' сумму, не более двух знаков после запятой.',key);return value;};
+  const moneyValue=(f,key,zero=false,signed=false)=>{const value=B.amount(f.value(key),zero,signed);if(value===null)B.fail('Введите '+(signed?'сумму':zero?'неотрицательную':'положительную')+' в целых тенге.',key);return value;};
   const displayTable=(headers,rows)=>{
     const wrap=el('div','table-wrap');wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label',headers.join(', '));
     const table=el('table'),head=el('thead'),tr=el('tr');headers.forEach(h=>{const th=text('th',h);th.scope='col';tr.append(th);});head.append(tr);table.append(head);
@@ -299,7 +435,8 @@ const startBudgetUI = function(B) {
     };
     [['1','Сутки'],['7','7 дней'],['14','14 дней'],['month','Месяц'],['all','Всё время']].forEach(([id,label])=>{const b=button(label,()=>{setPeriod(id);api.changed();});b.dataset.period=id;presets.append(b);});
     [from,to].forEach(n=>n.addEventListener('change',()=>{[...presets.children].forEach(b=>b.setAttribute('aria-pressed','false'));api.changed();}));
-    setPeriod(defaultMonth?'month':'all');return api;
+    api.reset=()=>{setPeriod(defaultMonth?'month':'all');error.textContent='';};
+    api.reset();return api;
   };
   const makeEntryForm=(host,prefix,advanced)=>{
     const typeItems=Object.entries(B.types).filter(([id])=>advanced||['expense','income'].includes(id)).map(([id,name])=>({id,name}));
@@ -307,6 +444,7 @@ const startBudgetUI = function(B) {
       {key:'type',label:'Вид операции',type:'select',items:typeItems,required:true},
       {key:'amount',label:'Сумма',money:true,required:true},
       {key:'date',label:'Дата',type:'date',required:true},
+      {key:'participant',label:'Участник',type:'select',required:true},
       {key:'account',label:advanced?'Счёт / откуда':'Счёт',type:'select',required:true},
       {key:'to',label:'На счёт',type:'select',required:true},
       {key:'category',label:'Категория',type:'select',required:true},
@@ -318,7 +456,7 @@ const startBudgetUI = function(B) {
       {key:'goal',label:'Цель · необязательно',type:'select'},
       {key:'comment',label:'Комментарий · необязательно',type:'textarea'}
     ],f=>{
-      const type=f.value('type'),op={type,cents:moneyValue(f,'amount'),date:f.value('date'),account:f.value('account'),comment:f.value('comment').trim()};
+      const type=f.value('type'),op={type,cents:moneyValue(f,'amount'),date:f.value('date'),account:f.value('account'),participant:f.value('participant'),comment:f.value('comment').trim()};
       if(B.transfers.includes(type))op.to=f.value('to');
       if(['income','expense'].includes(type)){op.category=f.value('category');op.subcategory=f.value('subcategory');if(type==='expense')op.priority=f.value('priority');}
       if(['borrow','repay','lend','collect'].includes(type))op.debt=f.value('debt');
@@ -344,6 +482,7 @@ const startBudgetUI = function(B) {
       options(f.controls.account.input,state.accounts);options(f.controls.to.input,state.accounts);
       options(f.controls.debt.input,state.debts.filter(d=>d.direction===(['borrow','repay'].includes(f.value('type'))?'owe':'owed')));
       options(f.controls.asset.input,state.assets);options(f.controls.goal.input,state.goals,'Без привязки к цели');
+      options(f.controls.participant.input,state.participants);if(!f.value('participant'))f.set('participant',state.currentParticipant);
       if(state.accounts.length===1)f.set('account',state.accounts[0].id);
     };
     f.controls.type.input.addEventListener('change',update);
@@ -351,6 +490,7 @@ const startBudgetUI = function(B) {
     f.controls.subcategory.input.addEventListener('change',()=>{const cat=B.categories.find(c=>c.name===f.value('category'));if(f.value('type')==='expense')f.set('priority',cat&&f.value('subcategory')?B.suggested(cat,f.value('subcategory')):'');});
     const syncGoalAccount=()=>{const g=state.goals.find(g=>g.id===f.value('goal'));if(g)f.set(f.value('type')==='save'?'to':'account',g.account);};
     f.controls.goal.input.addEventListener('change',syncGoalAccount);
+    f.onClear=()=>{f.set('type','expense');f.set('participant',state.currentParticipant);update();};
     f.set('type','expense');f.set('date',B.date());update();f.update=update;f.syncGoalAccount=syncGoalAccount;return f;
   };
   const entryForm=makeEntryForm('budget-form-host','entry',false),operationForm=makeEntryForm('operation-form-host','operation',true);
@@ -366,36 +506,89 @@ const startBudgetUI = function(B) {
   },'Добавить');
   const resourceKind=()=>{const kind=resourceForm.value('kind');resourceForm.show('initial',kind!=='assets');resourceForm.show('direction',kind==='debts');};
   resourceForm.set('kind','accounts');resourceForm.set('initial','0');resourceKind();resourceForm.controls.kind.input.addEventListener('change',resourceKind);
+  resourceForm.onClear=()=>{resourceForm.set('kind','accounts');resourceKind();};
   const goalForm=buildForm('goal-form-host','goal',[
     {key:'name',label:'Название цели',required:true}, {key:'target',label:'Целевая сумма',money:true,required:true},
     {key:'account',label:'Накопительный счёт',type:'select',required:true}, {key:'initial',label:'Уже отложено на счёте',money:true,required:true},
     {key:'deadline',label:'Срок · необязательно',type:'date'}
   ],f=>{const next=clone();next.goals.push({id:B.uid(),name:f.value('name').trim(),target:moneyValue(f,'target'),initial:moneyValue(f,'initial',true),account:f.value('account'),deadline:f.value('deadline'),startDate:B.date(),createdAt:B.timestamp(state)});persist(next);f.set('name','');f.set('target','');f.set('initial','0');f.set('deadline','');},'Создать цель');
   goalForm.set('initial','0');
+  goalForm.onClear=()=>{options(goalForm.controls.account.input,state.accounts);if(state.accounts.length===1)goalForm.set('account',state.accounts[0].id);};
+  const projectForm=buildForm('project-form-host','project',[
+    {key:'projectName',label:'Название проекта',required:true}
+  ],f=>{const next=clone();next.projectName=f.value('projectName').trim();persist(next);});
+  projectForm.set('projectName',state.projectName);projectForm.controls.projectName.input.maxLength=80;
+  const participantForm=buildForm('participant-form-host','participant',[
+    {key:'name',label:'Имя участника',required:true}
+  ],f=>{const next=clone();next.participants.push({id:B.uid(),name:f.value('name').trim()});persist(next);f.set('name','');},'Добавить участника');
+  participantForm.controls.name.input.maxLength=50;
+  const renameForm=buildForm('rename-form-host','rename',[
+    {key:'participant',label:'Участник',type:'select',required:true},{key:'name',label:'Новое имя',required:true}
+  ],f=>{const next=clone(),person=next.participants.find(p=>p.id===f.value('participant'));if(!person)B.fail('Выберите участника.','participant');person.name=f.value('name').trim();persist(next);});
+  renameForm.controls.name.input.maxLength=50;
+  renameForm.controls.participant.input.addEventListener('change',()=>renameForm.set('name',state.participants.find(p=>p.id===renameForm.value('participant'))?.name||''));
+  const currentParticipant=field($('current-participant-host'),'current-participant','Текущий участник','select').input;
+  currentParticipant.addEventListener('change',()=>{
+    try{persist({...state,currentParticipant:currentParticipant.value});entryForm.set('participant',state.currentParticipant);operationForm.set('participant',state.currentParticipant);renderAll();}
+    catch(error){currentParticipant.value=state.currentParticipant;storageMessage(error.message);}
+  });
   const budgetRange=createRange('budget-period'),journalRange=createRange('journal-period'),analyticsRange=createRange('analytics-period',true);
+  const budgetParticipant=field($('budget-participant-host'),'budget-participant','Участник','select').input;
+  const journalParticipant=field($('journal-filters'),'journal-participant','Участник','select').input;
+  const analyticsParticipant=field($('analytics-participant-host'),'analytics-participant','Участник','select').input;
   const filterType=field($('journal-filters'),'filter-type','Вид операции','select',Object.entries(B.types).map(([id,name])=>({id,name}))).input;
   const filterAccount=field($('journal-filters'),'filter-account','Счёт','select').input;
   const filterCategory=field($('journal-filters'),'filter-category','Категория','select',names([...B.categories,...B.incomeCategories].map(c=>c.name))).input;
   options(filterType,Object.entries(B.types).map(([id,name])=>({id,name})),'Все виды');options(filterCategory,names([...B.categories,...B.incomeCategories].map(c=>c.name)),'Все категории');
-  const renderHistory=(host,ops)=>{
+  let dialogAction=null;
+  const closeAction=()=>{$('action-dialog').close();dialogAction=null;};
+  const openAction=(title,label,build,action,danger=false)=>{
+    $('action-title').textContent=title;$('action-submit').textContent=label;$('action-submit').className=danger?'danger':'primary';
+    $('action-body').replaceChildren();$('action-error').textContent='';
+    const input=build($('action-body'));dialogAction=action;$('action-dialog').showModal();input?.focus();
+  };
+  $('action-cancel').addEventListener('click',closeAction);
+  $('action-dialog').addEventListener('cancel',()=>{dialogAction=null;});
+  $('action-form').addEventListener('submit',event=>{
+    event.preventDefault();$('action-error').textContent='';
+    try{dialogAction?.();renderAll();closeAction();}catch(error){$('action-error').textContent=error.message||'Не удалось выполнить действие.';}
+  });
+  const operationDescription=op=>[B.types[op.type],B.money(op.cents),B.displayDate(op.date),state.participants.find(p=>p.id===op.participant)?.name,op.subcategory||state.debts.find(d=>d.id===op.debt)?.name||state.assets.find(a=>a.id===op.asset)?.name,op.comment].filter(Boolean).join(' · ');
+  const editOperation=id=>{
+    const original=state.operations.find(op=>op.id===id);if(!original)return;
+    let input;
+    openAction('Изменить сумму','Сохранить',body=>{
+      body.append(text('p',operationDescription(original)));
+      if(original.type==='sell')body.append(text('p','Меняется выручка продажи. Себестоимость остаётся '+B.money(original.cost)+'. Прибыль или убыток будут пересчитаны.','hint'));
+      if(original.cents%100)body.append(text('p','Исходная дробная сумма сохранена. Новая сумма вводится в целых тенге.','hint'));
+      input=field(body,'action-amount',original.type==='sell'?'Выручка от продажи, ₸':'Новая сумма, ₸').input;input.inputMode='numeric';input.value=String(original.cents/100);return input;
+    },()=>{const cents=B.amount(input.value);if(cents===null)B.fail('Введите положительную сумму в целых тенге.');persist(B.editAmount(state,id,cents));});
+  };
+  const deleteOperation=id=>{
+    const original=state.operations.find(op=>op.id===id);if(!original)return;
+    openAction('Удалить запись?','Удалить',body=>{body.append(text('p',operationDescription(original)),text('p','Будут пересчитаны остатки и все итоги. Восстановления записи в приложении нет.','hint'));},()=>persist(B.removeOperation(state,id)),true);
+  };
+  const renderHistory=(host,ops,actions=true)=>{
     const target=$(host);target.replaceChildren();
     if(!ops.length){target.append(text('p','Операций за выбранный период нет.','empty-state'));return;}
     const list=el('ol','expense-list');
     for(const op of ops){
       const li=el('li','expense'),top=el('div','expense-top');top.append(text('span',op.subcategory||B.types[op.type],'expense-title'),text('strong',B.money(op.cents),'expense-amount'));
       const account=state.accounts.find(a=>a.id===op.account)?.name||'',to=state.accounts.find(a=>a.id===op.to)?.name;
-      const description=[B.types[op.type],op.category,account+(to?' → '+to:''),state.debts.find(d=>d.id===op.debt)?.name,state.assets.find(a=>a.id===op.asset)?.name,state.goals.find(g=>g.id===op.goal)?.name].filter(Boolean).join(' · ');
+      const description=[B.types[op.type],op.category,state.participants.find(p=>p.id===op.participant)?.name,account+(to?' → '+to:''),state.debts.find(d=>d.id===op.debt)?.name,state.assets.find(a=>a.id===op.asset)?.name,state.goals.find(g=>g.id===op.goal)?.name].filter(Boolean).join(' · ');
       li.append(top,text('p',description,'expense-category'));
       const meta=el('div','expense-meta'),time=text('time',B.displayDate(op.date));time.dateTime=op.date;meta.append(time);if(op.priority)meta.append(text('span',op.priority,'badge'));li.append(meta);
       if(op.type==='sell')li.append(text('p',`Себестоимость: ${B.money(op.cost)} · Результат продажи: ${B.money(op.cents-op.cost)}`,'hint'));
-      if(op.comment)li.append(text('p',op.comment,'expense-comment'));list.append(li);
+      if(op.comment)li.append(text('p',op.comment,'expense-comment'));
+      if(actions){const tools=el('div','presets operation-actions');tools.append(button('Изменить сумму',()=>editOperation(op.id)),button('Удалить запись',()=>deleteOperation(op.id),'danger-outline'));li.append(tools);}
+      list.append(li);
     }
     target.append(text('p',`Записей: ${ops.length}`,'hint'),list);
   };
-  const renderBudgetHistory=()=>{const range=budgetRange.get();if(!range){$('budget-history').replaceChildren();return;}const ops=B.budgetEntries(state.operations).filter(op=>B.inRange(op,range.from,range.to));renderHistory('budget-history',ops);$('budget-history').prepend(metrics(B.stats(ops)));};
+  const renderBudgetHistory=()=>{const range=budgetRange.get();if(!range){$('budget-history').replaceChildren();return;}const ops=B.budgetEntries(state.operations).filter(op=>B.inRange(op,range.from,range.to)&&(!budgetParticipant.value||op.participant===budgetParticipant.value));renderHistory('budget-history',ops);$('budget-history').prepend(metrics(B.stats(ops)));};
   const renderJournal=()=>{
     const range=journalRange.get();if(!range){$('journal').replaceChildren();return;}
-    const ops=state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!filterType.value||op.type===filterType.value)&&(!filterAccount.value||op.account===filterAccount.value||op.to===filterAccount.value)&&(!filterCategory.value||op.category===filterCategory.value||(op.type==='sell'&&op.cents>op.cost&&filterCategory.value==='Пассивный доход')));
+    const ops=state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!journalParticipant.value||op.participant===journalParticipant.value)&&(!filterType.value||op.type===filterType.value)&&(!filterAccount.value||op.account===filterAccount.value||op.to===filterAccount.value)&&(!filterCategory.value||op.category===filterCategory.value||(op.type==='sell'&&op.cents>op.cost&&filterCategory.value==='Пассивный доход')));
     renderHistory('journal',ops);const flow=B.flow(ops,filterAccount.value),summary=el('div','metrics');summary.append(metric('Поступления',B.money(flow.in)),metric('Списания',B.money(flow.out)));$('journal').prepend(summary);
   };
   const renderResources=()=>{
@@ -418,10 +611,12 @@ const startBudgetUI = function(B) {
   const renderGoals=()=>{const balances=B.snapshot(state,B.date());$('goal-cards').replaceChildren(...state.goals.map(g=>goalCard(g,balances.goals[g.id])));if(!state.goals.length)$('goal-cards').append(text('p','Целей пока нет. Создайте первую цель выше.','empty-state'));};
   const appendSection=(root,title,headers,rows)=>{const block=el('section','panel');block.append(text('h3',title),displayTable(headers,rows));root.append(block);return block;};
   const change=(current,previous)=>`${B.money(current-previous)} · ${previous?B.percent((current-previous)/previous*100):'Нет базы для сравнения'}`;
-  const renderAnalysis=(root,range,previous,title,daily)=>{
+  const renderAnalysis=(root,range,previous,title,daily,participant='')=>{
     root.replaceChildren();
-    const ops=state.operations.filter(op=>B.inRange(op,range.from,range.to)),s=B.stats(ops),p=B.stats(state.operations.filter(op=>B.inRange(op,previous.from,previous.to)));
-    const heading=el('section','panel');heading.append(text('h2',title),text('p',`${B.displayDate(range.from)} — ${B.displayDate(range.to)}`,'hint'),metrics(s));
+    const relevant=state.operations.filter(op=>!participant||op.participant===participant);
+    const ops=relevant.filter(op=>B.inRange(op,range.from,range.to)),s=B.stats(ops),p=B.stats(relevant.filter(op=>B.inRange(op,previous.from,previous.to)));
+    const scope=participant?state.participants.find(p=>p.id===participant)?.name:'Все участники';
+    const heading=el('section','panel');heading.append(text('h2',state.projectName+' · '+title),text('p',scope,'hint'),text('p',`${B.displayDate(range.from)} — ${B.displayDate(range.to)}`,'hint'),metrics(s));
     if(!ops.length)heading.append(text('p','За этот период операций нет.','hint'));
     if(range.to>B.date())heading.append(text('p','Период ещё не завершён.','hint'));
     root.append(heading);
@@ -443,11 +638,11 @@ const startBudgetUI = function(B) {
     appendSection(root,'Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?B.displayDate(row.key):row.key.split('-').reverse().join('.'),B.money(row.income),B.money(row.expense),B.money(row.result)]));
     const before=B.snapshot(state,range.from,true),after=B.snapshot(state,range.to);
     const accountRows=state.accounts.map(a=>[a.name,B.money(before.accounts[a.id]),B.money(after.accounts[a.id])]);accountRows.push(['Всего денег',B.money(B.sum(Object.values(before.accounts))),B.money(B.sum(Object.values(after.accounts)))]);
-    appendSection(root,'Денежные остатки',['Счёт','На начало','На конец'],accountRows);
+    appendSection(root,'Денежные остатки всего бюджета',['Счёт','На начало','На конец'],accountRows);
     const holdings=[];
     for(const direction of ['owe','owed']){const items=state.debts.filter(d=>d.direction===direction);holdings.push([direction==='owe'?'Я должен':'Мне должны',B.money(B.sum(items.map(d=>before.debts[d.id]))),B.money(B.sum(items.map(d=>after.debts[d.id])))]);}
     holdings.push(['Инвестиции по себестоимости',B.money(B.sum(Object.values(before.assets))),B.money(B.sum(Object.values(after.assets)))]);
-    appendSection(root,'Долги и вложения',['Показатель','На начало','На конец'],holdings);
+    appendSection(root,'Долги и вложения всего бюджета',['Показатель','На начало','На конец'],holdings);
     const movement=Object.entries(B.types).map(([type,label])=>{const rows=ops.filter(op=>op.type===type),flow=B.flow(rows);return [label,B.money(flow.in),B.money(flow.out)];});const overall=B.flow(ops);movement.push(['Всего без внутренних переводов',B.money(overall.in),B.money(overall.out)]);
     appendSection(root,'Движение денег',['Вид операции','Поступления','Списания'],movement);
   };
@@ -457,7 +652,7 @@ const startBudgetUI = function(B) {
     const from=input.from||[dates[0]||B.date(),input.to||B.date()].sort()[0];
     const to=input.to||[dates.at(-1)||B.date(),input.from||B.date()].sort().at(-1);
     if(from>to){$('analytics-output').replaceChildren(text('p','В выбранном периоде нет операций. Укажите обе границы периода.','hint'));return;}
-    renderAnalysis($('analytics-output'),{from,to},B.previousRange(from,to),'Аналитика за период',from.slice(0,7)===to.slice(0,7));
+    renderAnalysis($('analytics-output'),{from,to},B.previousRange(from,to),'Аналитика за период',from.slice(0,7)===to.slice(0,7),analyticsParticipant.value);
     const goals=el('section','panel');goals.append(text('h3','Цели · На сегодня'));const snapshot=B.snapshot(state,B.date());
     if(!state.goals.length)goals.append(text('p','Целей пока нет.','hint'));else goals.append(displayTable(['Цель','Накоплено','Целевая сумма','Прогресс'],state.goals.map(g=>[g.name,B.money(snapshot.goals[g.id]),B.money(g.target),B.percent(snapshot.goals[g.id]/g.target*100)])));
     $('analytics-output').append(goals);
@@ -465,6 +660,7 @@ const startBudgetUI = function(B) {
   const reportKind=field($('report-controls'),'report-kind','Вид отчёта','select',[{id:'month',name:'Месяц'},{id:'quarter',name:'Квартал'},{id:'year',name:'Год'}]).input;
   const reportYear=field($('report-controls'),'report-year','Год','number').input;reportYear.min='1';reportYear.max='9998';reportYear.step='1';
   const reportPartField=field($('report-controls'),'report-part','Месяц / квартал','select'),reportPart=reportPartField.input;
+  const reportParticipant=field($('report-controls'),'report-participant','Участник','select').input;
   const updateReportPart=()=>{
     const today=new Date();let items=[];
     if(reportKind.value==='month')items=Array.from({length:12},(_,i)=>({id:String(i+1),name:new Date(2000,i,1).toLocaleDateString('ru-RU',{month:'long'})}));
@@ -474,15 +670,71 @@ const startBudgetUI = function(B) {
   const renderReport=()=>{
     $('report-error').textContent='';
     try{const range=B.reportRange(reportKind.value,Number(reportYear.value),reportKind.value==='year'?1:Number(reportPart.value));const title=reportKind.value==='year'?`Отчёт за ${reportYear.value} год`:`Отчёт · ${reportPart.selectedOptions[0]?.textContent||''} ${reportYear.value}`;
-      renderAnalysis($('report-output'),range,{from:range.previousFrom,to:range.previousTo},title,reportKind.value==='month');
+      renderAnalysis($('report-output'),range,{from:range.previousFrom,to:range.previousTo},title,reportKind.value==='month',reportParticipant.value);
       if(range.to>B.date())$('report-output').firstChild.append(text('p','Сравнение с полным предыдущим календарным периодом.','hint'));
-    }catch(error){$('report-output').replaceChildren();$('report-error').textContent=error.message;}
+      const ledger=el('section','panel');ledger.append(text('h3','Операции отчёта'));const host=el('div');host.id='report-operation-list';ledger.append(host);$('report-output').append(ledger);
+      renderHistory('report-operation-list',state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!reportParticipant.value||op.participant===reportParticipant.value)),false);
+      return {range,title,participant:reportParticipant.value,daily:reportKind.value==='month'};
+    }catch(error){$('report-output').replaceChildren();$('report-error').textContent=error.message;return null;}
   };
   reportKind.value='month';reportYear.value=String(new Date().getFullYear());updateReportPart();
-  reportKind.addEventListener('change',()=>{updateReportPart();renderReport();});[reportPart,reportYear].forEach(n=>n.addEventListener('change',renderReport));
+  reportKind.addEventListener('change',()=>{updateReportPart();renderReport();});[reportPart,reportYear,reportParticipant].forEach(n=>n.addEventListener('change',renderReport));
   $('print-report').addEventListener('click',()=>{renderReport();if(!$('report-error').textContent)window.print();});
+  $('save-pdf').addEventListener('click',()=>{if(renderReport())window.print();});
+  $('download-xlsx').addEventListener('click',()=>{
+    const report=renderReport();if(!report)return;
+    try{
+      const sheets=BudgetExport.reportSheets(B,state,report.range,report.participant,report.title,report.daily);
+      const blob=new Blob([BudgetExport.xlsx(sheets)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+      const url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=`budget-${reportYear.value}-${reportKind.value==='year'?'year':reportKind.value==='quarter'?'Q'+reportPart.value:reportPart.value.padStart(2,'0')}.xlsx`;
+      document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){$('report-error').textContent='Не удалось подготовить XLSX: '+error.message;}
+  });
   budgetRange.changed=renderBudgetHistory;journalRange.changed=renderJournal;analyticsRange.changed=renderAnalytics;[filterType,filterAccount,filterCategory].forEach(n=>n.addEventListener('change',renderJournal));
+  budgetParticipant.addEventListener('change',renderBudgetHistory);journalParticipant.addEventListener('change',renderJournal);analyticsParticipant.addEventListener('change',renderAnalytics);
+  const renderSettings=()=>{
+    document.title=state.projectName;$('project-title').textContent=state.projectName;
+    $('participant-caption').textContent='ЛИЧНЫЙ БЮДЖЕТ · '+state.participants.find(p=>p.id===state.currentParticipant).name;
+    options(currentParticipant,state.participants);currentParticipant.value=state.currentParticipant;
+    options(renameForm.controls.participant.input,state.participants);
+    $('participant-list').replaceChildren(displayTable(['Участник','Операций'],state.participants.map(p=>[p.name,state.operations.filter(op=>op.participant===p.id).length])));
+    for(const control of [budgetParticipant,journalParticipant,analyticsParticipant,reportParticipant])options(control,state.participants,'Все участники');
+    $('finish-reset').hidden=!state.resetPending;
+  };
+  const renderCounters=()=>{
+    const counts=B.counters(state),box=metrics(counts);box.prepend(metric('Операций',String(counts.count)));
+    $('counter-summary').replaceChildren(box);$('counter-caption').textContent=state.counterSince?'Для всего бюджета · Отсчёт с '+new Date(state.counterSince).toLocaleString('ru-RU'):'Для всего бюджета · За всё время';
+  };
+  $('reset-counters').addEventListener('click',()=>{
+    try{persist(B.resetCounters(state));renderAll();$('counter-status').textContent='Счётчики обнулены. Записи и календарные итоги сохранены.';}
+    catch(error){$('counter-status').textContent='Не удалось обнулить счётчики: '+error.message;}
+  });
+  const resetInterface=()=>{
+    [budgetRange,journalRange,analyticsRange].forEach(range=>range.reset());
+    [filterType,filterAccount,filterCategory,budgetParticipant,journalParticipant,analyticsParticipant,reportParticipant].forEach(n=>n.value='');
+    forms.forEach(f=>f.clear());projectForm.set('projectName',state.projectName);
+    reportKind.value='month';reportYear.value=String(new Date().getFullYear());updateReportPart();$('counter-status').textContent='';
+  };
+  const applyFullReset=()=>{
+    try{state=B.resetAll(localStorage);readable=true;$('storage-error').hidden=true;resetInterface();$('reset-status').textContent='Все данные бюджета удалены.';}
+    catch(error){
+      if(error.pendingState){state=error.pendingState;readable=false;resetInterface();renderAll();storageMessage('Очистка не завершена. В настройках нажмите «Завершить очистку». Старые данные не будут импортированы.');}
+      throw new Error('Не удалось завершить сброс. '+(error.pendingState?'Нажмите «Завершить очистку» в настройках.':'Данные не изменены. Проверьте доступ к хранилищу.'));
+    }
+  };
+  $('reset-all').addEventListener('click',()=>{
+    let confirmation;
+    openAction('Сбросить всё?','Удалить все данные',body=>{
+      body.append(text('p','Будут удалены все операции, счета, начальные остатки, долги, инвестиции, цели, участники, название проекта и счётчики. Восстановления в приложении нет.'),text('p','Сначала можно выгрузить отчёт; он не заменяет резервную копию.','hint'));
+      confirmation=field(body,'reset-confirmation','Введите СБРОСИТЬ').input;return confirmation;
+    },()=>{if(confirmation.value.trim()!=='СБРОСИТЬ')B.fail('Для удаления введите СБРОСИТЬ.');applyFullReset();},true);
+  });
+  $('finish-reset').addEventListener('click',()=>{
+    if(!state.resetPending)return;
+    try{applyFullReset();renderAll();}catch(error){$('reset-status').textContent=error.message;}
+  });
   const renderAll=()=>{
+    renderSettings();renderCounters();
     const today=B.date();$('month-label').textContent=new Date().toLocaleDateString('ru-RU',{month:'long',year:'numeric'});$('month-summary').replaceChildren(...metrics(B.stats(state.operations.filter(o=>o.date.slice(0,7)===today.slice(0,7)))).children);
     renderResources();renderGoals();renderBudgetHistory();renderJournal();renderAnalytics();renderReport();
   };

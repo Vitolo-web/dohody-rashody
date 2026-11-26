@@ -84,6 +84,21 @@ progress::-moz-progress-bar { background: #1d654e; border-radius: 8px; }
 .goal-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 20px; }
 .goal-card { min-width: 0; margin-bottom: 0; }
 .goal-card h3 { overflow-wrap: anywhere; }
+.form-footer { flex-wrap: wrap; }
+.danger-zone { border-color: #d6a19a; }
+button.danger { color: white; background: #a52e28; border-color: #a52e28; }
+button.danger:hover { background: #85251f; }
+button.danger-outline { color: #9c2b24; border-color: #d6aaa3; }
+button.danger-outline:hover { background: #fff0ed; }
+dialog { width: min(580px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; border: 1px solid #becfc4; border-radius: 16px; padding: 28px; color: #192c29; }
+dialog::backdrop { background: rgb(16 36 27 / 55%); }
+dialog p { line-height: 1.6; overflow-wrap: anywhere; }
+dialog .presets { margin-top: 24px; }
+#current-participant-host, #participant-list, #participant-form-host { margin: 20px 0 28px; }
+#budget-participant-host, #analytics-participant-host { max-width: 460px; margin-bottom: 20px; }
+.counters .section-heading { margin-bottom: 8px; }
+#counter-status:empty, #reset-status:empty { display: none; }
+.operation-actions { margin-top: 16px; }
 .goal-cards { margin-bottom: 24px; }
 #journal-filters, #report-controls { margin: 20px 0; }
 .period { margin-top: 20px; }
@@ -92,7 +107,7 @@ progress::-moz-progress-bar { background: #1d654e; border-radius: 8px; }
   @page { margin: 14mm; }
   :root, body { background: white; color: black; font-size: 10pt; }
   .page { max-width: none; padding: 0; }
-  .page-header, .summary, #storage-error, .navigation, .page-footer, .report-controls, noscript, .view:not(#view-reports) { display: none !important; }
+  .page-header, .summary, .counters, dialog, #storage-error, .navigation, .page-footer, .report-controls, noscript, .view:not(#view-reports) { display: none !important; }
   #view-reports { display: block !important; }
   #report-output .panel { border: 0; border-radius: 0; padding: 0; margin: 0 0 18pt; }
   .table-wrap { overflow: visible; }

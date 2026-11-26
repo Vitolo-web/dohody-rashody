@@ -10,19 +10,21 @@
 </head>
 <body>
   <main class="page">
-    <header class="page-header"><div><p class="eyebrow">ЛИЧНЫЙ БЮДЖЕТ · ВИКТОР</p><h1>Мой бюджет</h1><p class="intro">Доходы, расходы и движение к целям.</p></div><span class="local-note">Данные только в этом браузере</span></header>
+    <header class="page-header"><div><p id="participant-caption" class="eyebrow">ЛИЧНЫЙ БЮДЖЕТ · ВИКТОР</p><h1 id="project-title">Мой бюджет</h1><p class="intro">Доходы, расходы и движение к целям.</p></div><span class="local-note">Данные только в этом браузере</span></header>
     <section class="summary" aria-labelledby="summary-title"><div><h2 id="summary-title">Текущий месяц</h2><p id="month-label"></p></div><div id="month-summary" class="metrics"></div></section>
     <p id="storage-error" class="alert" role="alert" hidden></p>
+    <section class="panel counters"><div class="section-heading"><h2>С момента сброса</h2><button id="reset-counters" type="button">Обнулить счётчики</button></div><p id="counter-caption" class="hint"></p><div id="counter-summary"></div><p id="counter-status" role="status"></p></section>
     <nav id="navigation" class="navigation" aria-label="Разделы бюджета">
       <button type="button" data-view="budget" aria-current="page">Доходы и расходы</button>
       <button type="button" data-view="operations">Все операции</button>
       <button type="button" data-view="goals">Цели</button>
       <button type="button" data-view="analytics">Аналитика</button>
       <button type="button" data-view="reports">Отчёты</button>
+      <button type="button" data-view="settings">Настройки</button>
     </nav>
     <section id="view-budget" class="view" aria-labelledby="budget-title">
       <section class="panel"><h2 id="budget-title">Новая запись</h2><p class="hint">Все поля обязательны, кроме комментария.</p><div id="budget-form-host"></div></section>
-      <section class="panel"><h2>История доходов и расходов</h2><div id="budget-period"></div><div id="budget-history"></div></section>
+      <section class="panel"><h2>История доходов и расходов</h2><div id="budget-period"></div><div id="budget-participant-host"></div><div id="budget-history"></div></section>
     </section>
     <section id="view-operations" class="view" aria-labelledby="operations-title" hidden>
       <section class="panel"><h2 id="operations-title">Счета, долги и инвестиции</h2><p class="hint">Остатки на сегодня. Без начальных остатков показаны только введённые движения. Отрицательный остаток допустим.</p><div id="resources"></div><details><summary>Добавить счёт, долг или инвестицию</summary><div id="resource-form-host"></div></details></section>
@@ -33,10 +35,16 @@
       <section class="panel"><h2 id="goals-title">Новая цель</h2><p class="hint">Свяжите цель со своим накопительным счётом. Создать счёт можно в разделе «Все операции».</p><div id="goal-form-host"></div></section>
       <div id="goal-cards" class="goal-cards"></div>
     </section>
-    <section id="view-analytics" class="view" aria-labelledby="analytics-title" hidden><section class="panel"><h2 id="analytics-title">Финансовая аналитика</h2><div id="analytics-period"></div></section><div id="analytics-output"></div></section>
-    <section id="view-reports" class="view" aria-labelledby="reports-title" hidden><section class="panel report-controls"><h2 id="reports-title">Отчёты</h2><div id="report-controls" class="form-grid"></div><button id="print-report" class="primary" type="button">Печать</button><p id="report-error" class="error" role="alert"></p></section><article id="report-output" aria-label="Выбранный отчёт"></article></section>
-    <footer class="page-footer">Ручной учёт · Одна валюта · Без передачи данных в интернет</footer>
+    <section id="view-analytics" class="view" aria-labelledby="analytics-title" hidden><section class="panel"><h2 id="analytics-title">Финансовая аналитика</h2><div id="analytics-period"></div><div id="analytics-participant-host"></div></section><div id="analytics-output"></div></section>
+    <section id="view-reports" class="view" aria-labelledby="reports-title" hidden><section class="panel report-controls"><h2 id="reports-title">Отчёты</h2><div id="report-controls" class="form-grid"></div><div class="presets"><button id="download-xlsx" class="primary" type="button">Скачать XLSX</button><button id="save-pdf" type="button">Сохранить PDF</button><button id="print-report" type="button">Печать</button></div><p class="hint">Для PDF в окне печати выберите «Сохранить как PDF». Доступность зависит от браузера.</p><p id="report-error" class="error" role="alert"></p></section><article id="report-output" aria-label="Выбранный отчёт"></article></section>
+    <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
+      <section class="panel"><h2 id="settings-title">Название проекта</h2><div id="project-form-host"></div></section>
+      <section class="panel"><h2>Участники</h2><p class="hint">Один общий бюджет в этом браузере. Участник — автор операции, счета и цели общие.</p><div id="current-participant-host"></div><div id="participant-list"></div><h3>Добавить участника</h3><div id="participant-form-host"></div><h3>Изменить имя</h3><div id="rename-form-host"></div></section>
+      <section class="panel danger-zone"><h2>Полный сброс</h2><p>Удаляет операции, счета, долги, инвестиции, цели, участников и настройки этого бюджета. Восстановления в приложении нет.</p><p class="hint">Сначала можно выгрузить отчёт. Он не является резервной копией для восстановления.</p><button id="reset-all" class="danger" type="button">Сбросить всё!</button><button id="finish-reset" type="button" hidden>Завершить очистку</button><p id="reset-status" role="status"></p></section>
+    </section>
+    <footer class="page-footer">Ручной учёт · Тенге · Без передачи данных в интернет</footer>
     <noscript>Для работы бюджета включите JavaScript в браузере.</noscript>
   </main>
+  <dialog id="action-dialog" aria-labelledby="action-title"><form id="action-form" novalidate><h2 id="action-title"></h2><div id="action-body"></div><p id="action-error" class="error" role="alert"></p><div class="presets"><button id="action-submit" class="primary" type="submit">Сохранить</button><button id="action-cancel" type="button">Отмена</button></div></form></dialog>
 </body>
 </html>
