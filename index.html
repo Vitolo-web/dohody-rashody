@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Мои расходы</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="page-header"><div><p class="eyebrow">ЛИЧНЫЙ БЮДЖЕТ · ВИКТОР</p><h1>Мои расходы</h1><p class="intro">Каждая трата на своём месте.</p></div><span class="local-note">Данные только в этом браузере</span></header>
+    <section class="summary" aria-labelledby="summary-title"><div><h2 id="summary-title">Итого за текущий месяц</h2><p id="month-label"></p></div><strong id="month-total">0,00</strong></section>
+    <p id="storage-error" class="alert" role="alert" hidden></p>
+    <section class="panel" aria-labelledby="form-title">
+      <div class="section-heading"><h2 id="form-title">Новый расход</h2><span>Все поля, кроме комментария, обязательны</span></div>
+      <form id="expense-form" novalidate>
+        <div class="form-grid">
+          <div class="field"><label for="amount">Сумма</label><input id="amount" name="amount" type="text" inputmode="decimal" placeholder="0,00" required aria-describedby="amount-error"><span id="amount-error" class="error"></span></div>
+          <div class="field"><label for="date">Дата</label><input id="date" name="date" type="date" required aria-describedby="date-error"><span id="date-error" class="error"></span></div>
+          <div class="field"><label for="category">Категория</label><select id="category" name="category" required aria-describedby="category-error"></select><span id="category-error" class="error"></span></div>
+          <div class="field"><label for="subcategory">Подкатегория</label><select id="subcategory" name="subcategory" required aria-describedby="subcategory-error" disabled></select><span id="subcategory-error" class="error"></span></div>
+          <div class="field"><label for="priority">Приоритет</label><select id="priority" name="priority" required aria-describedby="priority-help priority-error"></select><span id="priority-help" class="hint">Подставим по подкатегории. Можно изменить.</span><span id="priority-error" class="error"></span></div>
+          <div class="field"><label for="comment">Комментарий <span class="optional">· необязательно</span></label><textarea id="comment" name="comment" rows="2" placeholder="На что потратили?"></textarea></div>
+        </div>
+        <div class="form-footer"><button class="primary" type="submit">Добавить расход</button><p id="save-status" role="status" aria-live="polite"></p></div>
+      </form>
+    </section>
+    <section class="panel history" aria-labelledby="history-title">
+      <div class="section-heading"><h2 id="history-title">История расходов</h2><span id="record-count"></span></div>
+      <fieldset class="period"><legend>Период расходов</legend><div class="range-fields"><div class="field"><label for="from-date">С</label><input id="from-date" type="date"></div><div class="field"><label for="to-date">По</label><input id="to-date" type="date"></div></div><div class="presets"><button type="button" data-period="1" aria-pressed="false">Сутки</button><button type="button" data-period="7" aria-pressed="false">7 дней</button><button type="button" data-period="14" aria-pressed="false">14 дней</button><button type="button" data-period="month" aria-pressed="false">Месяц</button><button type="button" data-period="all" aria-pressed="true">Всё время</button></div><p id="range-error" class="error" role="alert"></p></fieldset>
+      <div id="period-summary" class="period-summary" hidden><span>Итого за период</span><strong id="period-total"></strong></div>
+      <p id="empty-state" class="empty-state">Пока нет расходов.<br><span>Добавьте первую трату в форме выше.</span></p>
+      <ol id="expense-list" class="expense-list"></ol>
+    </section>
+    <footer class="page-footer">Расходы сохраняются автоматически после добавления.</footer>
+  </main>
+</body>
+</html>
