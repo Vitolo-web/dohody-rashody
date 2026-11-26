@@ -4,37 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Мои расходы</title>
+  <title>Мой бюджет</title>
   <link rel="stylesheet" href="styles.css">
   <script src="script.js" defer></script>
 </head>
 <body>
   <main class="page">
-    <header class="page-header"><div><p class="eyebrow">ЛИЧНЫЙ БЮДЖЕТ · ВИКТОР</p><h1>Мои расходы</h1><p class="intro">Каждая трата на своём месте.</p></div><span class="local-note">Данные только в этом браузере</span></header>
-    <section class="summary" aria-labelledby="summary-title"><div><h2 id="summary-title">Итого за текущий месяц</h2><p id="month-label"></p></div><strong id="month-total">0,00</strong></section>
+    <header class="page-header"><div><p class="eyebrow">ЛИЧНЫЙ БЮДЖЕТ · ВИКТОР</p><h1>Мой бюджет</h1><p class="intro">Доходы, расходы и движение к целям.</p></div><span class="local-note">Данные только в этом браузере</span></header>
+    <section class="summary" aria-labelledby="summary-title"><div><h2 id="summary-title">Текущий месяц</h2><p id="month-label"></p></div><div id="month-summary" class="metrics"></div></section>
     <p id="storage-error" class="alert" role="alert" hidden></p>
-    <section class="panel" aria-labelledby="form-title">
-      <div class="section-heading"><h2 id="form-title">Новый расход</h2><span>Все поля, кроме комментария, обязательны</span></div>
-      <form id="expense-form" novalidate>
-        <div class="form-grid">
-          <div class="field"><label for="amount">Сумма</label><input id="amount" name="amount" type="text" inputmode="decimal" placeholder="0,00" required aria-describedby="amount-error"><span id="amount-error" class="error"></span></div>
-          <div class="field"><label for="date">Дата</label><input id="date" name="date" type="date" required aria-describedby="date-error"><span id="date-error" class="error"></span></div>
-          <div class="field"><label for="category">Категория</label><select id="category" name="category" required aria-describedby="category-error"></select><span id="category-error" class="error"></span></div>
-          <div class="field"><label for="subcategory">Подкатегория</label><select id="subcategory" name="subcategory" required aria-describedby="subcategory-error" disabled></select><span id="subcategory-error" class="error"></span></div>
-          <div class="field"><label for="priority">Приоритет</label><select id="priority" name="priority" required aria-describedby="priority-help priority-error"></select><span id="priority-help" class="hint">Подставим по подкатегории. Можно изменить.</span><span id="priority-error" class="error"></span></div>
-          <div class="field"><label for="comment">Комментарий <span class="optional">· необязательно</span></label><textarea id="comment" name="comment" rows="2" placeholder="На что потратили?"></textarea></div>
-        </div>
-        <div class="form-footer"><button class="primary" type="submit">Добавить расход</button><p id="save-status" role="status" aria-live="polite"></p></div>
-      </form>
+    <nav id="navigation" class="navigation" aria-label="Разделы бюджета">
+      <button type="button" data-view="budget" aria-current="page">Доходы и расходы</button>
+      <button type="button" data-view="operations">Все операции</button>
+      <button type="button" data-view="goals">Цели</button>
+      <button type="button" data-view="analytics">Аналитика</button>
+      <button type="button" data-view="reports">Отчёты</button>
+    </nav>
+    <section id="view-budget" class="view" aria-labelledby="budget-title">
+      <section class="panel"><h2 id="budget-title">Новая запись</h2><p class="hint">Все поля обязательны, кроме комментария.</p><div id="budget-form-host"></div></section>
+      <section class="panel"><h2>История доходов и расходов</h2><div id="budget-period"></div><div id="budget-history"></div></section>
     </section>
-    <section class="panel history" aria-labelledby="history-title">
-      <div class="section-heading"><h2 id="history-title">История расходов</h2><span id="record-count"></span></div>
-      <fieldset class="period"><legend>Период расходов</legend><div class="range-fields"><div class="field"><label for="from-date">С</label><input id="from-date" type="date"></div><div class="field"><label for="to-date">По</label><input id="to-date" type="date"></div></div><div class="presets"><button type="button" data-period="1" aria-pressed="false">Сутки</button><button type="button" data-period="7" aria-pressed="false">7 дней</button><button type="button" data-period="14" aria-pressed="false">14 дней</button><button type="button" data-period="month" aria-pressed="false">Месяц</button><button type="button" data-period="all" aria-pressed="true">Всё время</button></div><p id="range-error" class="error" role="alert"></p></fieldset>
-      <div id="period-summary" class="period-summary" hidden><span>Итого за период</span><strong id="period-total"></strong></div>
-      <p id="empty-state" class="empty-state">Пока нет расходов.<br><span>Добавьте первую трату в форме выше.</span></p>
-      <ol id="expense-list" class="expense-list"></ol>
+    <section id="view-operations" class="view" aria-labelledby="operations-title" hidden>
+      <section class="panel"><h2 id="operations-title">Счета, долги и инвестиции</h2><p class="hint">Остатки на сегодня. Без начальных остатков показаны только введённые движения. Отрицательный остаток допустим.</p><div id="resources"></div><details><summary>Добавить счёт, долг или инвестицию</summary><div id="resource-form-host"></div></details></section>
+      <section class="panel"><h2>Новая финансовая операция</h2><p class="hint">Основной долг и проценты записывайте отдельно. Комиссии — отдельным расходом.</p><div id="operation-form-host"></div></section>
+      <section class="panel"><h2>Все операции</h2><div id="journal-period"></div><div id="journal-filters" class="form-grid"></div><div id="journal"></div></section>
     </section>
-    <footer class="page-footer">Расходы сохраняются автоматически после добавления.</footer>
+    <section id="view-goals" class="view" aria-labelledby="goals-title" hidden>
+      <section class="panel"><h2 id="goals-title">Новая цель</h2><p class="hint">Свяжите цель со своим накопительным счётом. Создать счёт можно в разделе «Все операции».</p><div id="goal-form-host"></div></section>
+      <div id="goal-cards" class="goal-cards"></div>
+    </section>
+    <section id="view-analytics" class="view" aria-labelledby="analytics-title" hidden><section class="panel"><h2 id="analytics-title">Финансовая аналитика</h2><div id="analytics-period"></div></section><div id="analytics-output"></div></section>
+    <section id="view-reports" class="view" aria-labelledby="reports-title" hidden><section class="panel report-controls"><h2 id="reports-title">Отчёты</h2><div id="report-controls" class="form-grid"></div><button id="print-report" class="primary" type="button">Печать</button><p id="report-error" class="error" role="alert"></p></section><article id="report-output" aria-label="Выбранный отчёт"></article></section>
+    <footer class="page-footer">Ручной учёт · Одна валюта · Без передачи данных в интернет</footer>
+    <noscript>Для работы бюджета включите JavaScript в браузере.</noscript>
   </main>
 </body>
 </html>
