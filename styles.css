@@ -72,6 +72,17 @@ legend { font-size: .875rem; font-weight: 600; margin-bottom: 12px; }
 .form-status { margin: 0; color: #246047; font-size: .875rem; }
 .form-status.error { color: #a92a24; }
 .table-wrap { overflow-x: auto; max-width: 100%; margin: 16px 0; }
+.trend-panel { min-width: 0; }
+.trend-legend { display: flex; flex-wrap: wrap; gap: 12px 24px; list-style: none; padding: 0; margin: 20px 0 12px; font-size: .875rem; }
+.trend-legend li { display: flex; align-items: center; gap: 8px; }
+.trend-sample { width: 28px; flex: 0 0 28px; border-top: 3px solid; }
+.trend-chart { width: 100%; min-width: 0; }
+.trend-chart svg { display: block; width: 100%; height: auto; }
+.trend-chart text { fill: #52685f; font: 12px "Segoe UI", Arial, sans-serif; }
+.trend-grid { stroke: #e2e9e5; }
+.trend-zero { stroke: #7b8e84; stroke-width: 1.5; }
+.trend-panel table { min-width: 630px; }
+.trend-panel td:not(:first-child) { white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; font-size: .875rem; }
 th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid #e2e9e5; vertical-align: top; overflow-wrap: anywhere; }
 th { color: #426557; background: #f3f7f4; font-weight: 600; }

@@ -236,7 +236,23 @@ const createBudgetModel = function(categories, priorities) {
     for (const op of ops) { const key=daily?op.date:op.date.slice(0,7); bins.get(key)?.push(op); }
     return [...bins].map(([key,rows])=>({key,...stats(rows)}));
   };
-  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics};
+  const trends = (state,from,to,daily,participant='',today=date()) => {
+    if (!validDate(from) || !validDate(to) || from>to) fail('Укажите корректный период: начало не позже конца.');
+    const end=to<today?to:today;
+    if (from>end) return [];
+    const ops=state.operations.filter(op=>inRange(op,from,end));
+    const rows=dynamics(ops.filter(op=>!participant||op.participant===participant),from,end,daily);
+    const movements=new Map(rows.map(row=>[row.key,[]]));
+    for (const op of ops) movements.get(daily?op.date:op.date.slice(0,7)).push(op);
+    let balance=sum(Object.values(snapshot(state,from,true).accounts));
+    return rows.map((row,index)=>{
+      const movement=flow(movements.get(row.key));
+      balance=int(balance+int(movement.in-movement.out));
+      const until=daily?row.key:index===rows.length-1?end:shift(rows[index+1].key+'-01',-1);
+      return {...row,balance,until};
+    });
+  };
+  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics,trends};
 };
 
 const Budget = (() => {
@@ -610,6 +626,47 @@ const startBudgetUI = function(B) {
   };
   const renderGoals=()=>{const balances=B.snapshot(state,B.date());$('goal-cards').replaceChildren(...state.goals.map(g=>goalCard(g,balances.goals[g.id])));if(!state.goals.length)$('goal-cards').append(text('p','Целей пока нет. Создайте первую цель выше.','empty-state'));};
   const appendSection=(root,title,headers,rows)=>{const block=el('section','panel');block.append(text('h3',title),displayTable(headers,rows));root.append(block);return block;};
+  let trendObserver;
+  const renderTrend=(root,range,daily,participant)=>{
+    const rows=B.trends(state,range.from,range.to,daily,participant);
+    const section=el('section','panel trend-panel');
+    section.append(text('h3','Динамика денег'),text('p','Доходы и расходы — за каждый интервал, с учётом выбранного участника. Остаток — деньги на всех счетах всего бюджета на конец интервала, включая начальные остатки.','hint'));
+    if(!rows.length){section.append(text('p','Период ещё не наступил.','hint'));root.append(section);return;}
+    if(range.to>B.date())section.append(text('p','График показан по сегодняшний день. Будущие операции не включены.','hint'));
+    if(!rows.some(row=>row.income||row.expense||row.balance))section.append(text('p','Нет доходов, расходов и денежных остатков для отображения.','hint'));
+    const series=[{key:'income',label:'Доходы',color:'#19704f',dash:''},{key:'expense',label:'Расходы',color:'#b44628',dash:'8 5'},{key:'balance',label:'Остаток всего бюджета',color:'#355db0',dash:'2 5'}];
+    const legend=el('ul','trend-legend');
+    series.forEach(s=>{const item=el('li'),sample=el('span','trend-sample');sample.style.borderColor=s.color;sample.style.borderTopStyle=s.key==='income'?'solid':s.key==='expense'?'dashed':'dotted';sample.setAttribute('aria-hidden','true');item.append(sample,document.createTextNode(s.label));legend.append(item);});
+    const host=el('div','trend-chart');section.append(legend,host);
+    const chartMoney=value=>Math.round(value/100).toLocaleString('ru-RU')+' ₸';
+    const draw=()=>{
+      const width=Math.max(240,host.clientWidth||600),height=300;
+      const svgNode=(tag,attrs={},value)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([key,val])=>node.setAttribute(key,String(val)));if(value!==undefined)node.textContent=value;return node;};
+      const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'img','aria-label':'Линейный график доходов, расходов и остатка. Точные значения приведены в таблице ниже.'});
+      let low=0,high=0;
+      rows.forEach(row=>series.forEach(s=>{low=Math.min(low,row[s.key]);high=Math.max(high,row[s.key]);}));
+      low=Math.floor(low/100)*100;high=Math.ceil(high/100)*100;
+      if(low===high)high=100;
+      const ticks=[low,(low+high)/2,high].map(value=>Math.round(value/100)*100);
+      const left=Math.max(...ticks.map(value=>chartMoney(value).length))*7+12,right=width-12,top=20,bottom=255;
+      const x=index=>rows.length===1?(left+right)/2:left+index/(rows.length-1)*(right-left);
+      const y=value=>bottom-(value-low)/(high-low)*(bottom-top);
+      [...new Set([...ticks,0])].forEach(value=>{
+        svg.append(svgNode('line',{x1:left,x2:right,y1:y(value),y2:y(value),class:value===0?'trend-zero':'trend-grid'}),svgNode('text',{x:left-8,y:y(value)+4,'text-anchor':'end'},chartMoney(value)));
+      });
+      const labelCount=Math.max(2,Math.floor((right-left)/100)+1);
+      const indices=[...new Set(Array.from({length:Math.min(rows.length,labelCount)},(_,i)=>Math.round(i*(rows.length-1)/Math.max(1,Math.min(rows.length,labelCount)-1))))];
+      indices.forEach(index=>svg.append(svgNode('text',{x:x(index),y:280,'text-anchor':rows.length===1?'middle':index===0?'start':index===rows.length-1?'end':'middle'},daily?B.displayDate(rows[index].until).slice(0,5):rows[index].key.split('-').reverse().join('.'))));
+      series.forEach(s=>{
+        svg.append(svgNode('polyline',{points:rows.map((row,index)=>`${x(index)},${y(row[s.key])}`).join(' '),fill:'none',stroke:s.color,'stroke-width':2.5,'stroke-dasharray':s.dash,'stroke-linejoin':'round'}));
+        rows.forEach((row,index)=>svg.append(svgNode('circle',{cx:x(index),cy:y(row[s.key]),r:s.key==='income'?4.5:s.key==='expense'?3.5:2.5,fill:s.key==='income'?'white':s.color,stroke:s.color,'stroke-width':1.5})));
+      });
+      host.replaceChildren(svg);
+    };
+    const table=displayTable(['Период','Доходы','Расходы','Результат','Остаток всего бюджета'],rows.map(row=>[daily?B.displayDate(row.until):`${B.displayDate(row.key===range.from.slice(0,7)?range.from:row.key+'-01')} — ${B.displayDate(row.until)}`,B.money(row.income),B.money(row.expense),B.money(row.result),B.money(row.balance)]));
+    section.append(table);root.append(section);draw();
+    if(typeof ResizeObserver!=='undefined'){trendObserver=new ResizeObserver(draw);trendObserver.observe(host);}
+  };
   const change=(current,previous)=>`${B.money(current-previous)} · ${previous?B.percent((current-previous)/previous*100):'Нет базы для сравнения'}`;
   const renderAnalysis=(root,range,previous,title,daily,participant='')=>{
     root.replaceChildren();
@@ -635,7 +692,8 @@ const startBudgetUI = function(B) {
       appendSection(root,kind==='income'?'Структура доходов':'Структура расходов',['Категория / подкатегория','Сумма','Доля'],rows);
     }
     appendSection(root,'Приоритеты расходов',['Приоритет','Сумма','Доля'],B.priorities.map(priority=>{const value=B.sum(entries.filter(op=>op.type==='expense'&&op.priority===priority).map(op=>op.cents));return [priority,B.money(value),s.expense?B.percent(value/s.expense*100):'0%'];}));
-    appendSection(root,'Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?B.displayDate(row.key):row.key.split('-').reverse().join('.'),B.money(row.income),B.money(row.expense),B.money(row.result)]));
+    if(root.id==='analytics-output')renderTrend(root,range,daily,participant);
+    else appendSection(root,'Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?B.displayDate(row.key):row.key.split('-').reverse().join('.'),B.money(row.income),B.money(row.expense),B.money(row.result)]));
     const before=B.snapshot(state,range.from,true),after=B.snapshot(state,range.to);
     const accountRows=state.accounts.map(a=>[a.name,B.money(before.accounts[a.id]),B.money(after.accounts[a.id])]);accountRows.push(['Всего денег',B.money(B.sum(Object.values(before.accounts))),B.money(B.sum(Object.values(after.accounts)))]);
     appendSection(root,'Денежные остатки всего бюджета',['Счёт','На начало','На конец'],accountRows);
@@ -647,6 +705,7 @@ const startBudgetUI = function(B) {
     appendSection(root,'Движение денег',['Вид операции','Поступления','Списания'],movement);
   };
   const renderAnalytics=()=>{
+    trendObserver?.disconnect();
     const input=analyticsRange.get();if(!input){$('analytics-output').replaceChildren();return;}
     const dates=state.operations.map(o=>o.date).sort();
     const from=input.from||[dates[0]||B.date(),input.to||B.date()].sort()[0];
