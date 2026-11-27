@@ -12,6 +12,8 @@ const createBudgetModel = function(categories, priorities) {
   const transfers = ['transfer','save','withdraw'];
   const incoming = ['income','borrow','collect','sell'];
   const outgoing = ['expense','repay','lend','buy'];
+  const divorceCategory = 'развод с женой';
+  const isDivorce = op => op.type==='expense' && op.category===divorceCategory;
   const fail = (text, field) => { const error = new Error(text); error.field = field; throw error; };
   const int = (value) => { if (!Number.isSafeInteger(value)) fail('Сумма слишком велика для точного расчёта.'); return value; };
   const sum = (values) => values.reduce((a,b) => int(a+b),0);
@@ -48,6 +50,10 @@ const createBudgetModel = function(categories, priorities) {
   const flow = (ops,account='') => {
     const ins=[],outs=[];
     for (const op of ops) {
+      if (op.division) {
+        outs.push(sum(op.division.accounts.filter(row=>!account||row.id===account).map(row=>row.cents)));
+        continue;
+      }
       if (transfers.includes(op.type)) {
         if (account && op.account===account) outs.push(op.cents);
         if (account && op.to===account) ins.push(op.cents);
@@ -69,6 +75,16 @@ const createBudgetModel = function(categories, priorities) {
     for (const {op} of ordered) {
       if (op.date>until || (exclusive && op.date===until)) continue;
       const g=op.goal && state.goals.find(g=>g.id===op.goal);
+      if (op.division) {
+        for (const [kind,balances] of [['accounts',accounts],['assets',assets],['goals',goals]]) {
+          for (const row of op.division[kind]) {
+            if (row.cents>Math.max(0,balances[row.id])) fail('Недостаточно средств для сохранённого списания 50%. Удалите или пересчитайте запись «развод с женой».');
+            balances[row.id]=int(balances[row.id]-row.cents);
+          }
+        }
+        for (const a of state.accounts) if (reserved(a.id)>Math.max(0,accounts[a.id])) fail('После списания недостаточно денег для целей.');
+        continue;
+      }
       if (op.type==='allocation') {
         if (op.cents>0 && int(reserved(op.account)+op.cents)>accounts[op.account]) fail('Недостаточно денег для начального распределения цели «'+g.name+'».','initial');
         goals[g.id]=op.cents;
@@ -97,6 +113,26 @@ const createBudgetModel = function(categories, priorities) {
     }
     sum(Object.values(accounts)); sum(Object.values(debts)); sum(Object.values(assets)); sum(Object.values(goals));
     return {accounts,debts,assets,goals};
+  };
+  const divisionPlan = (state, day, createdAt=timestamp(state)) => {
+    if (!validDate(day)) fail('Укажите корректную дату.','date');
+    const before={...state,operations:state.operations.filter(op=>op.date<day || (op.date===day&&op.createdAt<createdAt)),goals:state.goals.map(g=>(g.startDate===day&&g.createdAt>=createdAt)?{...g,initial:0}:g)};
+    const balances=snapshot(before,day);
+    const savings=new Set(state.goals.map(g=>g.account));
+    before.operations.filter(op=>op.date<=day).forEach(op=>{if(op.type==='save')savings.add(op.to);if(op.type==='withdraw')savings.add(op.account);});
+    // The default general account and explicitly named general accounts are included once.
+    state.accounts.forEach(a=>{if(a.id==='general'||a.name.trim().toLocaleLowerCase('ru-RU')==='общий')savings.add(a.id);});
+    const half=value=>int(Math.min(Math.floor(Math.max(0,value)/100)*100,Math.round(Math.max(0,value)/200)*100));
+    const division={accounts:state.accounts.filter(a=>savings.has(a.id)).map(a=>({id:a.id,cents:half(balances.accounts[a.id])})),assets:state.assets.map(a=>({id:a.id,cents:half(balances.assets[a.id])})),goals:[]};
+    // Allocate rounding within each account so remaining goal reservations stay covered.
+    for (const account of division.accounts) {
+      let available=Math.max(0,balances.accounts[account.id]-account.cents);
+      for (const g of state.goals.filter(g=>g.account===account.id)) {
+        const saved=balances.goals[g.id],remaining=Math.min(saved-half(saved),available);
+        division.goals.push({id:g.id,cents:saved-remaining});available-=remaining;
+      }
+    }
+    return {division,cents:sum([...division.accounts,...division.assets].map(row=>row.cents))};
   };
   const validate = (state) => {
     if (!state || state.version!==2 || !['accounts','debts','assets','goals','operations','participants'].every(k=>Array.isArray(state[k]))) fail('Неверный формат данных бюджета.');
@@ -143,6 +179,15 @@ const createBudgetModel = function(categories, priorities) {
         if (!cat.items.includes(op.subcategory)) fail('Выберите подкатегорию.','subcategory');
         if (op.type==='expense' && !priorities.includes(op.priority)) fail('Выберите приоритет.','priority');
       }
+      if (isDivorce(op)!==Boolean(op.division)) fail('Для категории «развод с женой» нужен расчёт 50%.');
+      if (op.division) {
+        for (const kind of ['accounts','assets','goals']) {
+          const rows=op.division[kind];
+          if (!Array.isArray(rows) || new Set(rows.map(row=>row.id)).size!==rows.length) fail('Повреждён расчёт списания.');
+          for (const row of rows) if (!has(kind,row.id)||!Number.isSafeInteger(row.cents)||row.cents<0) fail('Повреждён расчёт списания.');
+        }
+        if (sum([...op.division.accounts,...op.division.assets].map(row=>row.cents))!==op.cents) fail('Сумма не совпадает с расчётом списания.');
+      }
       if (['borrow','repay','lend','collect'].includes(op.type)) {
         const debt=state.debts.find(d=>d.id===op.debt);
         if (!debt || debt.direction!==(['borrow','repay'].includes(op.type)?'owe':'owed')) fail('Выберите долг нужного направления.','debt');
@@ -183,11 +228,24 @@ const createBudgetModel = function(categories, priorities) {
     }
     return validate(state);
   };
-  const add = (state,op) => validate({...state,operations:[{participant:state.currentParticipant,...op,id:uid(),createdAt:timestamp(state)},...state.operations]});
+  const add = (state,op) => {
+    const createdAt=timestamp(state),entry={participant:state.currentParticipant,...op,id:uid(),createdAt};
+    if (isDivorce(entry)) Object.assign(entry,divisionPlan(state,entry.date,createdAt),{account:state.accounts.find(a=>a.id==='general')?.id||entry.account});
+    if (isDivorce(entry)&&!entry.cents) fail('Нет положительного остатка для списания.','amount');
+    return validate({...state,operations:[entry,...state.operations]});
+  };
   const editAmount = (state,id,cents) => {
     if (!state.operations.some(op=>op.id===id)) fail('Запись не найдена.');
+    if (isDivorce(state.operations.find(op=>op.id===id))) fail('Сумма определяется как 50%. Используйте «Пересчитать 50%».');
     if (!Number.isSafeInteger(cents) || cents<=0 || cents%100) fail('Введите положительную сумму в целых тенге.','amount');
     return validate({...state,operations:state.operations.map(op=>op.id===id?{...op,cents}:op)});
+  };
+  const recalculateDivision = (state,id) => {
+    const original=state.operations.find(op=>op.id===id);
+    if (!original||!isDivorce(original)) fail('Запись списания не найдена.');
+    const plan=divisionPlan(state,original.date,original.createdAt);
+    if (!plan.cents) fail('Нет положительного остатка для списания.');
+    return validate({...state,operations:state.operations.map(op=>op.id===id?{...op,...plan}:op)});
   };
   const removeOperation = (state,id) => {
     if (!state.operations.some(op=>op.id===id)) fail('Запись не найдена.');
@@ -272,12 +330,13 @@ const createBudgetModel = function(categories, priorities) {
     for(const op of ops)if(inRange(op,from,end)&&(!participant||op.participant===participant))bins.get(keyFor(op.date))?.ops.push(op);
     return [...bins.values()].map(({ops,...interval})=>{const totals=stats(ops);return {...interval,income:totals.income,expense:totals.expense};});
   };
-  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics,trends,groupedDynamics};
+  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,isDivorce,divisionPlan,recalculateDivision,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics,trends,groupedDynamics};
 };
 
 const Budget = (() => {
   const priorities = ["Обязательные", "Необходимые", "Дополнительные", "Необязательные", "Развивающие"];
   const categories = [
+    { name: "развод с женой", priority: 0, items: ["Раздел имущества — 50%"] },
     { name: "Жильё и коммунальные услуги", priority: 0, items: ["Аренда", "Ипотека", "Электричество", "Вода", "Отопление", "Газ", "Вывоз мусора", "Ремонт", "Обслуживание жилья"] },
     { name: "Продукты и питание", priority: 1, items: ["Продукты", "Супермаркеты", "Рынки", "Кафе", "Рестораны", "Доставка еды", "Питание на работе"] },
     { name: "Транспорт", priority: 1, items: ["Такси", "Автобусы", "Бензин", "Ежегодное ТО", "Штрафы", "Страховка", "Ремонт автомобиля", "Парковка", "Автомойка"] },
@@ -329,7 +388,7 @@ const BudgetExport = (() => {
     sheet('Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?day(row.key):row.key,cash(row.income),cash(row.expense),cash(row.result)]));
     const name=(list,id)=>state[list].find(item=>item.id===id)?.name||'';
     sheet('Операции',['Дата','Вид','Сумма / выручка','Категория','Подкатегория','Приоритет','Участник','Со счёта / счёт','На счёт','Себестоимость','Комментарий','Долг / инвестиция / цель'],ops.map(op=>[
-      day(op.date),B.types[op.type],cash(op.cents),op.category||(op.type==='sell'?'Пассивный доход':''),op.subcategory||(op.type==='sell'?'Прибыль от продажи акций':''),op.priority||'',name('participants',op.participant),name('accounts',op.account),name('accounts',op.to),op.type==='sell'?cash(op.cost):'',op.comment,[name('debts',op.debt),name('assets',op.asset),name('goals',op.goal)].filter(Boolean).join(' · ')
+      day(op.date),B.types[op.type],cash(op.cents),op.category||(op.type==='sell'?'Пассивный доход':''),op.subcategory||(op.type==='sell'?'Прибыль от продажи акций':''),op.priority||'',name('participants',op.participant),name('accounts',op.account),name('accounts',op.to),op.type==='sell'?cash(op.cost):'',op.comment,op.division?['accounts','assets'].flatMap(kind=>op.division[kind].map(row=>`${name(kind,row.id)}: −${B.money(row.cents)}`)).join(' · '):[name('debts',op.debt),name('assets',op.asset),name('goals',op.goal)].filter(Boolean).join(' · ')
     ]));
     if (!participant) {
       const before=B.snapshot(state,range.from,true),after=B.snapshot(state,range.to),rows=[];
@@ -496,7 +555,7 @@ const startBudgetUI = function(B) {
       {key:'goal',label:'Цель · необязательно',type:'select'},
       {key:'comment',label:'Комментарий · необязательно',type:'textarea'}
     ],f=>{
-      const type=f.value('type'),op={type,cents:moneyValue(f,'amount'),date:f.value('date'),account:f.value('account'),participant:f.value('participant'),comment:f.value('comment').trim()};
+      const type=f.value('type'),special=B.isDivorce({type,category:f.value('category')}),op={type,cents:special?1:moneyValue(f,'amount'),date:f.value('date'),account:special?state.accounts[0].id:f.value('account'),participant:f.value('participant'),comment:f.value('comment').trim()};
       if(B.transfers.includes(type))op.to=f.value('to');
       if(['income','expense'].includes(type)){op.category=f.value('category');op.subcategory=f.value('subcategory');if(type==='expense')op.priority=f.value('priority');}
       if(['borrow','repay','lend','collect'].includes(type))op.debt=f.value('debt');
@@ -505,11 +564,27 @@ const startBudgetUI = function(B) {
       if(['save','withdraw'].includes(type)&&f.value('goal'))op.goal=f.value('goal');
       persist(B.add(state,op));f.set('amount','');f.set('comment','');f.set('cost','');f.set('date',B.date());
     },'Добавить операцию');
+    const divisionPreview=text('p','','hint');divisionPreview.setAttribute('role','status');f.controls.amount.box.append(divisionPreview);
+    const refreshDivision=()=>{
+      const special=B.isDivorce({type:f.value('type'),category:f.value('category')});
+      f.controls.amount.input.readOnly=special;f.controls.amount.input.required=!special;
+      f.show('account',!special);divisionPreview.hidden=!special;
+      if (!special) {if(f.controls.amount.input.dataset.calculated){f.set('amount','');delete f.controls.amount.input.dataset.calculated;}return;}
+      f.controls.amount.input.dataset.calculated='true';
+      try {
+        const plan=B.divisionPlan(state,f.value('date'));f.set('amount',String(plan.cents/100));
+        const parts=['accounts','assets'].flatMap(kind=>plan.division[kind].map(row=>`${state[kind].find(a=>a.id===row.id).name}: −${B.money(row.cents)}`));
+        divisionPreview.textContent='После сохранения: '+parts.join('; ')+'. Накопления — счета целей и операций пополнения/снятия. Цели на этих счетах тоже уменьшаются. Половина округляется до целого тенге; нулевые и отрицательные остатки не списываются. Повторная запись спишет половину оставшегося.';
+        if(!plan.cents)divisionPreview.textContent='Нет положительного остатка для списания.';
+      } catch(error) {f.set('amount','');divisionPreview.textContent=error.message;}
+    };
     const refreshSubcategory=()=>{
       const list=f.value('type')==='income'?B.incomeCategories:B.categories;
       const cat=list.find(c=>c.name===f.value('category'));
       options(f.controls.subcategory.input,names(cat?.items||[]),cat?'Выберите подкатегорию':'Сначала выберите категорию');
       f.set('subcategory','');f.controls.subcategory.input.disabled=!cat;f.set('priority','');
+      if(B.isDivorce({type:f.value('type'),category:f.value('category')})){f.set('subcategory',cat.items[0]);f.set('priority',B.suggested(cat,cat.items[0]));}
+      refreshDivision();
     };
     const update=()=>{
       const type=f.value('type'),entry=['expense','income'].includes(type);
@@ -524,9 +599,11 @@ const startBudgetUI = function(B) {
       options(f.controls.asset.input,state.assets);options(f.controls.goal.input,state.goals,'Без привязки к цели');
       options(f.controls.participant.input,state.participants);if(!f.value('participant'))f.set('participant',state.currentParticipant);
       if(state.accounts.length===1)f.set('account',state.accounts[0].id);
+      refreshDivision();
     };
     f.controls.type.input.addEventListener('change',update);
     f.controls.category.input.addEventListener('change',refreshSubcategory);
+    f.controls.date.input.addEventListener('change',refreshDivision);
     f.controls.subcategory.input.addEventListener('change',()=>{const cat=B.categories.find(c=>c.name===f.value('category'));if(f.value('type')==='expense')f.set('priority',cat&&f.value('subcategory')?B.suggested(cat,f.value('subcategory')):'');});
     const syncGoalAccount=()=>{const g=state.goals.find(g=>g.id===f.value('goal'));if(g)f.set(f.value('type')==='save'?'to':'account',g.account);};
     f.controls.goal.input.addEventListener('change',syncGoalAccount);
@@ -596,6 +673,9 @@ const startBudgetUI = function(B) {
   const operationDescription=op=>[B.types[op.type],B.money(op.cents),B.displayDate(op.date),state.participants.find(p=>p.id===op.participant)?.name,op.subcategory||state.debts.find(d=>d.id===op.debt)?.name||state.assets.find(a=>a.id===op.asset)?.name,op.comment].filter(Boolean).join(' · ');
   const editOperation=id=>{
     const original=state.operations.find(op=>op.id===id);if(!original)return;
+    if(B.isDivorce(original)){
+      openAction('Пересчитать 50%?','Пересчитать',body=>{const plan=B.divisionPlan(state,original.date,original.createdAt);body.append(text('p',`Новая сумма: ${B.money(plan.cents)}. Половина остатков перед этой записью. Все списания записи будут заменены вместе.`));},()=>persist(B.recalculateDivision(state,id)));return;
+    }
     let input;
     openAction('Изменить сумму','Сохранить',body=>{
       body.append(text('p',operationDescription(original)));
@@ -620,7 +700,8 @@ const startBudgetUI = function(B) {
       const meta=el('div','expense-meta'),time=text('time',B.displayDate(op.date));time.dateTime=op.date;meta.append(time);if(op.priority)meta.append(text('span',op.priority,'badge'));li.append(meta);
       if(op.type==='sell'){const detail=text('p',`Себестоимость: ${B.money(op.cost)} · Результат продажи: `,'hint');detail.append(text('span',B.money(op.cents-op.cost),tone(op.cents-op.cost)));li.append(detail);}
       if(op.comment)li.append(text('p',op.comment,'expense-comment'));
-      if(actions){const tools=el('div','presets operation-actions');tools.append(button('Изменить сумму',()=>editOperation(op.id)),button('Удалить запись',()=>deleteOperation(op.id),'danger-outline'));li.append(tools);}
+      if(op.division)li.append(text('p',['accounts','assets'].flatMap(kind=>op.division[kind].map(row=>`${state[kind].find(a=>a.id===row.id)?.name}: −${B.money(row.cents)}`)).join(' · '),'hint'));
+      if(actions){const tools=el('div','presets operation-actions');tools.append(button(op.division?'Пересчитать 50%':'Изменить сумму',()=>editOperation(op.id)),button('Удалить запись',()=>deleteOperation(op.id),'danger-outline'));li.append(tools);}
       list.append(li);
     }
     target.append(text('p',`Записей: ${ops.length}`,'hint'),list);
@@ -628,7 +709,7 @@ const startBudgetUI = function(B) {
   const renderBudgetHistory=()=>{const range=budgetRange.get();if(!range){$('budget-history').replaceChildren();return;}const ops=B.budgetEntries(state.operations).filter(op=>B.inRange(op,range.from,range.to)&&(!budgetParticipant.value||op.participant===budgetParticipant.value));renderHistory('budget-history',ops);$('budget-history').prepend(metrics(B.stats(ops)));};
   const renderJournal=()=>{
     const range=journalRange.get();if(!range){$('journal').replaceChildren();return;}
-    const ops=state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!journalParticipant.value||op.participant===journalParticipant.value)&&(!filterType.value||op.type===filterType.value)&&(!filterAccount.value||op.account===filterAccount.value||op.to===filterAccount.value)&&(!filterCategory.value||op.category===filterCategory.value||(op.type==='sell'&&op.cents>op.cost&&filterCategory.value==='Пассивный доход')));
+    const ops=state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!journalParticipant.value||op.participant===journalParticipant.value)&&(!filterType.value||op.type===filterType.value)&&(!filterAccount.value||op.account===filterAccount.value||op.to===filterAccount.value||op.division?.accounts.some(row=>row.id===filterAccount.value))&&(!filterCategory.value||op.category===filterCategory.value||(op.type==='sell'&&op.cents>op.cost&&filterCategory.value==='Пассивный доход')));
     renderHistory('journal',ops);const flow=B.flow(ops,filterAccount.value),summary=el('div','metrics');summary.append(metric('Поступления',B.money(flow.in),tone(flow.in,'income')),metric('Списания',B.money(flow.out),tone(flow.out,'expense')));$('journal').prepend(summary);
   };
   const renderResources=()=>{
