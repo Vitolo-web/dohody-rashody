@@ -252,7 +252,27 @@ const createBudgetModel = function(categories, priorities) {
       return {...row,balance,until};
     });
   };
-  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics,trends};
+  const groupedDynamics = (ops,from,to,grouping='month',participant='',today=date()) => {
+    if (!validDate(from) || !validDate(to) || from>to) fail('Укажите корректный период: начало не позже конца.');
+    if (!['month','week'].includes(grouping)) fail('Выберите месяцы или недели.');
+    const end=to<today?to:today,bins=new Map();
+    const keyFor=value=>grouping==='month'?value.slice(0,7):shift(value,-((new Date(value+'T12:00:00').getDay()+6)%7));
+    let cursor=from;
+    while(cursor<=end){
+      const key=keyFor(cursor),start=grouping==='month'?key+'-01':key;
+      let fullEnd;
+      if(grouping==='week')fullEnd=shift(start,6);
+      else {const next=new Date(start+'T12:00:00');next.setMonth(next.getMonth()+1);next.setDate(0);fullEnd=date(next);}
+      // Compare calendar timestamps too, so a week crossing year 9999 is clipped correctly.
+      const until=Date.parse(fullEnd+'T12:00:00')<=Date.parse(end+'T12:00:00')?fullEnd:end;
+      bins.set(key,{from:cursor,to:until,partial:cursor!==start||until!==fullEnd,ops:[]});
+      if(until===end)break;
+      cursor=shift(until,1);
+    }
+    for(const op of ops)if(inRange(op,from,end)&&(!participant||op.participant===participant))bins.get(keyFor(op.date))?.ops.push(op);
+    return [...bins.values()].map(({ops,...interval})=>{const totals=stats(ops);return {...interval,income:totals.income,expense:totals.expense};});
+  };
+  return {KEY,categories,priorities,incomeCategories,types,transfers,incoming,outgoing,fail,int,sum,money,percent,date,validDate,shift,displayDate,amount,uid,timestamp,empty,suggested,budgetEntries,stats,inRange,flow,snapshot,validate,commit,load,add,editAmount,removeOperation,resetCounters,counters,resetAll,goalProgress,reportRange,previousRange,dynamics,trends,groupedDynamics};
 };
 
 const Budget = (() => {
@@ -668,6 +688,53 @@ const startBudgetUI = function(B) {
     if(typeof ResizeObserver!=='undefined'){trendObserver=new ResizeObserver(draw);trendObserver.observe(host);}
   };
   const change=(current,previous)=>`${B.money(current-previous)} · ${previous?B.percent((current-previous)/previous*100):'Нет базы для сравнения'}`;
+  let barGrouping='month',barObserver;
+  const renderBars=(root,range,participant)=>{
+    const section=el('section','panel bar-panel');
+    section.append(text('h3','Доходы и расходы'),text('p','Сравнение за каждый интервал для выбранного участника. Слева — доходы, справа — расходы.','hint'));
+    const grouping=field(section,'bar-grouping','Группировка','select',[{id:'month',name:'По месяцам'},{id:'week',name:'По неделям'}]).input;
+    grouping.value=barGrouping;
+    const output=el('div');section.append(output);root.append(section);
+    const update=()=>{
+      barObserver?.disconnect();output.replaceChildren();
+      const rows=B.groupedDynamics(state.operations,range.from,range.to,barGrouping,participant);
+      if(!rows.length){output.append(text('p','Период ещё не наступил.','hint'));return;}
+      if(range.to>B.date())output.append(text('p','Диаграмма показана по сегодняшний день. Будущие записи, которые могут входить в другие итоги аналитики, здесь не учитываются.','hint'));
+      if(!rows.some(row=>row.income||row.expense))output.append(text('p','За этот период доходов и расходов нет.','hint'));
+      const legend=el('ul','bar-legend');
+      for(const [key,label] of [['income','Доходы'],['expense','Расходы']]){const item=el('li'),sample=el('span','bar-sample bar-sample-'+key);sample.setAttribute('aria-hidden','true');item.append(sample,document.createTextNode(label));legend.append(item);}
+      const host=el('div','bar-chart');host.tabIndex=0;host.setAttribute('role','region');host.setAttribute('aria-label','Диаграмма доходов и расходов. Прокрутка по горизонтали.');
+      output.append(legend,text('p','Если все интервалы не помещаются, прокрутите диаграмму и таблицу вправо.','hint'),host);
+      const periodLabel=row=>barGrouping==='month'&&!row.partial?new Date(row.from+'T12:00:00').toLocaleDateString('ru-RU',{month:'long',year:'numeric'}):`${B.displayDate(row.from)} — ${B.displayDate(row.to)}${row.partial?' · Неполный период':''}`;
+      const draw=()=>{
+        const svgNode=(tag,attrs={},value)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([key,val])=>n.setAttribute(key,String(val)));if(value!==undefined)n.textContent=value;return n;};
+        const peak=rows.reduce((max,row)=>Math.max(max,row.income,row.expense),0);
+        const high=Math.max(100,Math.ceil(peak/100)*100),ticks=[...new Set([0,Math.round(high/200)*100,high])];
+        const axisMoney=value=>Math.round(value/100).toLocaleString('ru-RU')+' ₸';
+        const left=Math.max(...ticks.map(value=>axisMoney(value).length))*7+14;
+        const width=Math.max(host.clientWidth||600,left+rows.length*160+12),top=18,bottom=250,step=(width-left-12)/rows.length;
+        const svg=svgNode('svg',{width,height:340,viewBox:`0 0 ${width} 340`,role:'img','aria-label':'Сгруппированная столбчатая диаграмма: доходы слева, расходы справа. Точные суммы в таблице ниже.'});
+        const defs=svgNode('defs'),pattern=svgNode('pattern',{id:'bar-expense-pattern',width:7,height:7,patternUnits:'userSpaceOnUse'});
+        pattern.append(svgNode('rect',{width:7,height:7,fill:'#f8e3da'}),svgNode('path',{d:'M-1 1L1 -1M0 7L7 0M6 8L8 6',stroke:'#b44628','stroke-width':2}));defs.append(pattern);svg.append(defs);
+        ticks.forEach(value=>{const y=bottom-value/high*(bottom-top);svg.append(svgNode('line',{x1:left,x2:width-12,y1:y,y2:y,class:value===0?'trend-zero':'trend-grid'}),svgNode('text',{x:left-8,y:y+4,'text-anchor':'end'},axisMoney(value)));});
+        rows.forEach((row,index)=>{
+          const center=left+(index+.5)*step,barWidth=Math.min(34,(step-24)/2);
+          for(const [key,offset,fill,color] of [['income',-barWidth-3,'#19704f','#19704f'],['expense',3,'url(#bar-expense-pattern)','#b44628']]){
+            const height=row[key]/high*(bottom-top),bar=svgNode('rect',{x:center+offset,y:bottom-height,width:barWidth,height,fill,stroke:color,class:'bar-'+key});
+            bar.append(svgNode('title',{},`${key==='income'?'Доходы':'Расходы'}: ${B.money(row[key])}. ${periodLabel(row)}`));svg.append(bar);
+          }
+          const label=svgNode('text',{x:center,y:274,'text-anchor':'middle'});
+          const lines=barGrouping==='month'&&!row.partial?[row.from.slice(0,7).split('-').reverse().join('.')]:[B.displayDate(row.from),'— '+B.displayDate(row.to),...(row.partial?['Неполный период']:[])];
+          lines.forEach((line,i)=>label.append(svgNode('tspan',{x:center,dy:i?18:0},line)));svg.append(label);
+        });
+        host.replaceChildren(svg);
+      };
+      const totals=[B.sum(rows.map(row=>row.income)),B.sum(rows.map(row=>row.expense))];
+      output.append(displayTable(['Период','Доходы','Расходы'],[...rows.map(row=>[periodLabel(row),B.money(row.income),B.money(row.expense)]),['Итого',...totals.map(B.money)]]));
+      draw();if(typeof ResizeObserver!=='undefined'){barObserver=new ResizeObserver(draw);barObserver.observe(host);}
+    };
+    grouping.addEventListener('change',()=>{barGrouping=grouping.value;update();});update();
+  };
   const renderAnalysis=(root,range,previous,title,daily,participant='')=>{
     root.replaceChildren();
     const relevant=state.operations.filter(op=>!participant||op.participant===participant);
@@ -692,7 +759,7 @@ const startBudgetUI = function(B) {
       appendSection(root,kind==='income'?'Структура доходов':'Структура расходов',['Категория / подкатегория','Сумма','Доля'],rows);
     }
     appendSection(root,'Приоритеты расходов',['Приоритет','Сумма','Доля'],B.priorities.map(priority=>{const value=B.sum(entries.filter(op=>op.type==='expense'&&op.priority===priority).map(op=>op.cents));return [priority,B.money(value),s.expense?B.percent(value/s.expense*100):'0%'];}));
-    if(root.id==='analytics-output')renderTrend(root,range,daily,participant);
+    if(root.id==='analytics-output'){renderTrend(root,range,daily,participant);renderBars(root,range,participant);}
     else appendSection(root,'Динамика',['Период','Доходы','Расходы','Результат'],B.dynamics(ops,range.from,range.to,daily).map(row=>[daily?B.displayDate(row.key):row.key.split('-').reverse().join('.'),B.money(row.income),B.money(row.expense),B.money(row.result)]));
     const before=B.snapshot(state,range.from,true),after=B.snapshot(state,range.to);
     const accountRows=state.accounts.map(a=>[a.name,B.money(before.accounts[a.id]),B.money(after.accounts[a.id])]);accountRows.push(['Всего денег',B.money(B.sum(Object.values(before.accounts))),B.money(B.sum(Object.values(after.accounts)))]);
@@ -706,6 +773,7 @@ const startBudgetUI = function(B) {
   };
   const renderAnalytics=()=>{
     trendObserver?.disconnect();
+    barObserver?.disconnect();
     const input=analyticsRange.get();if(!input){$('analytics-output').replaceChildren();return;}
     const dates=state.operations.map(o=>o.date).sort();
     const from=input.from||[dates[0]||B.date(),input.to||B.date()].sort()[0];
@@ -769,6 +837,7 @@ const startBudgetUI = function(B) {
     catch(error){$('counter-status').textContent='Не удалось обнулить счётчики: '+error.message;}
   });
   const resetInterface=()=>{
+    barGrouping='month';
     [budgetRange,journalRange,analyticsRange].forEach(range=>range.reset());
     [filterType,filterAccount,filterCategory,budgetParticipant,journalParticipant,analyticsParticipant,reportParticipant].forEach(n=>n.value='');
     forms.forEach(f=>f.clear());projectForm.set('projectName',state.projectName);
