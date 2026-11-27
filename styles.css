@@ -8,7 +8,8 @@ body { margin:0; }
 .eyebrow { grid-column:1; margin:0 0 4px; color:var(--blue); font-size:12px; font-weight:700; letter-spacing:.06em; }
 h1 { grid-column:1; font-size:24px; line-height:1.2; margin:0; font-weight:650; overflow-wrap:anywhere; }
 .intro { grid-column:1; margin:4px 0 0; color:var(--muted); font-size:12px; }
-.header-quote { grid-column:2; grid-row:1 / 4; margin:0; padding-left:16px; border-left:1px solid var(--border); align-self:center; font-size:12px; line-height:1.5; }
+.header-quotes { grid-column:2; grid-row:1 / 4; display:flex; gap:16px; align-items:center; min-width:0; }
+.header-quote { flex:1; min-width:0; margin:0; padding-left:16px; border-left:1px solid var(--border); font-size:12px; line-height:1.5; }
 .header-quote p { margin:0; }
 .header-quote footer { color:var(--muted); margin-top:4px; }
 .local-note { flex:0 0 145px; font-size:12px; color:var(--muted); padding-left:12px; border-left:1px solid var(--border); }
@@ -160,6 +161,7 @@ dialog .presets { margin-top:12px; }
   .page-header { display:block; }
   .page-header > div { display:block; }
   h1 { font-size:21px; }
+  .header-quotes { display:block; }
   .header-quote { padding-left:10px; margin-top:8px; }
   .local-note { display:block; margin-top:8px; padding:0; border:0; }
   .panel,.summary { padding:12px; margin-bottom:10px; }
