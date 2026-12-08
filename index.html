@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark light">
   <title>Мой бюджет</title>
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-  <!-- Подключаем Tailwind без Preflight, чтобы сохранить существующее оформление. -->
+  <!-- Встроенная тема Browser CDN и утилиты без сброса существующих стилей. -->
   <style type="text/tailwindcss">
-    @import "tailwindcss/theme.css" layer(theme);
-    @import "tailwindcss/utilities.css" layer(utilities);
-  </style>
-  <style type="text/tailwindcss">
+    @layer theme, base, components, utilities;
+    @import "tailwindcss/theme" layer(theme);
+    @tailwind utilities;
+
     @theme {
       --color-primary: #70a9ff;
       --color-on-primary: #102039;
