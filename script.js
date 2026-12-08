@@ -118,7 +118,8 @@ const createBudgetModel = function(categories, priorities) {
     if (!validDate(day)) fail('Укажите корректную дату.','date');
     const before={...state,operations:state.operations.filter(op=>op.date<day || (op.date===day&&op.createdAt<createdAt)),goals:state.goals.map(g=>(g.startDate===day&&g.createdAt>=createdAt)?{...g,initial:0}:g)};
     const balances=snapshot(before,day);
-    const savings=new Set(state.goals.map(g=>g.account));
+    const existingGoals=state.goals.filter(g=>!g.startDate || g.startDate<day || (g.startDate===day&&g.createdAt<createdAt));
+    const savings=new Set(existingGoals.map(g=>g.account));
     before.operations.filter(op=>op.date<=day).forEach(op=>{if(op.type==='save')savings.add(op.to);if(op.type==='withdraw')savings.add(op.account);});
     // The default general account and explicitly named general accounts are included once.
     state.accounts.forEach(a=>{if(a.id==='general'||a.name.trim().toLocaleLowerCase('ru-RU')==='общий')savings.add(a.id);});
@@ -127,7 +128,7 @@ const createBudgetModel = function(categories, priorities) {
     // Allocate rounding within each account so remaining goal reservations stay covered.
     for (const account of division.accounts) {
       let available=Math.max(0,balances.accounts[account.id]-account.cents);
-      for (const g of state.goals.filter(g=>g.account===account.id)) {
+      for (const g of existingGoals.filter(g=>g.account===account.id)) {
         const saved=balances.goals[g.id],remaining=Math.min(saved-half(saved),available);
         division.goals.push({id:g.id,cents:saved-remaining});available-=remaining;
       }
@@ -484,16 +485,37 @@ const startBudgetUI = function(B) {
   const button=(label,action,cls='')=>{const n=el('button',cls,label);n.type='button';n.addEventListener('click',action);return n;};
   const options=(control,items,placeholder='Выберите')=>{const saved=control.value;control.replaceChildren(new Option(placeholder,''),...items.map(item=>new Option(item.name,item.id)));if(items.some(i=>i.id===saved))control.value=saved;};
   const names=items=>items.map(name=>({id:name,name}));
-  let state=B.empty(),readable=true;
+  let state=B.empty(),readable=true,storedBudget=null;
   const storageMessage=message=>{$('storage-error').textContent=message;$('storage-error').hidden=false;};
-  try {state=B.load(localStorage);} catch(error) {readable=false;storageMessage('Не удалось прочитать или перенести бюджет. Добавление приостановлено, исходные данные сохранены. '+error.message+' Проверьте доступ к хранилищу и обновите страницу.');}
+  try {
+    // Remember exactly the version used by load, including a possible legacy migration.
+    state=B.load({
+      getItem:key=>{const value=localStorage.getItem(key);if(key===B.KEY)storedBudget=value;return value;},
+      setItem:(key,value)=>{localStorage.setItem(key,value);if(key===B.KEY)storedBudget=value;}
+    });
+  } catch(error) {readable=false;storageMessage('Не удалось прочитать или перенести бюджет. Добавление приостановлено, исходные данные сохранены. '+error.message+' Проверьте доступ к хранилищу и обновите страницу.');}
   if (state.resetPending) {readable=false;storageMessage('Сброс ещё не завершён. Старые данные не будут импортированы. В настройках нажмите «Завершить очистку».');}
   const clone=()=>JSON.parse(JSON.stringify(state));
+  const conflictMessage='Бюджет изменён в другой вкладке. Изменения этой вкладки не сохранены. Скопируйте нужные значения из полей и обновите страницу.';
+  const assertCurrent=()=>{
+    if(localStorage.getItem(B.KEY)!==storedBudget){storageMessage(conflictMessage);B.fail(conflictMessage);}
+  };
+  // Serialize the version check and mutation across tabs where Web Locks is supported.
+  const mutate=action=>{
+    const guarded=()=>{assertCurrent();return action();};
+    return navigator.locks?.request ? navigator.locks.request(B.KEY,guarded) : Promise.resolve().then(guarded);
+  };
+  window.addEventListener('storage',event=>{
+    if(event.storageArea===localStorage&&(event.key===B.KEY||event.key===null)){
+      if(localStorage.getItem(B.KEY)!==storedBudget)storageMessage(conflictMessage);
+    }
+  });
   const persist=next=>{
     if(!readable)B.fail('Добавление приостановлено из-за ошибки хранилища.');
+    assertCurrent();
     B.validate(next);
     try {B.commit(localStorage,next);} catch(error) {storageMessage('Не удалось сохранить данные. Запись не добавлена, поля оставлены в форме. Проверьте доступ и свободное место в хранилище.');throw error;}
-    state=next;$('storage-error').hidden=true;
+    state=next;storedBudget=JSON.stringify(next);$('storage-error').hidden=true;
   };
   const field=(form,id,label,type='text',items=[])=>{
     const box=el('div','field'); const lab=el('label','',label);lab.htmlFor=id;
@@ -521,12 +543,14 @@ const startBudgetUI = function(B) {
       status.textContent='';status.className='form-status';api.onClear?.();
     };
     footer.insertBefore(button('Очистить поля',()=>api.clear()),status);
-    form.addEventListener('submit',event=>{
+    form.addEventListener('submit',async event=>{
       event.preventDefault();status.textContent='';status.className='form-status';
       Object.values(controls).forEach(c=>{c.error.textContent='';c.input.removeAttribute('aria-invalid');});
       try {
-        for(const [key,c] of Object.entries(controls))if(!c.input.disabled&&c.input.required&&!c.input.value.trim())B.fail('Заполните поле.',key);
-        onSubmit(api);renderAll();status.textContent='Сохранено.';
+        await mutate(()=>{
+          for(const [key,c] of Object.entries(controls))if(!c.input.disabled&&c.input.required&&!c.input.value.trim())B.fail('Заполните поле.',key);
+          onSubmit(api);renderAll();status.textContent='Сохранено.';
+        });
       } catch(error) {
         const c=controls[error.field];
         if(c&&!c.input.disabled){c.error.textContent=error.message;c.input.setAttribute('aria-invalid','true');c.input.focus();}
@@ -679,8 +703,8 @@ const startBudgetUI = function(B) {
   renameForm.controls.name.input.maxLength=50;
   renameForm.controls.participant.input.addEventListener('change',()=>renameForm.set('name',state.participants.find(p=>p.id===renameForm.value('participant'))?.name||''));
   const currentParticipant=field($('current-participant-host'),'current-participant','Текущий участник','select').input;
-  currentParticipant.addEventListener('change',()=>{
-    try{persist({...state,currentParticipant:currentParticipant.value});entryForm.set('participant',state.currentParticipant);operationForm.set('participant',state.currentParticipant);renderAll();}
+  currentParticipant.addEventListener('change',async()=>{
+    try{await mutate(()=>{persist({...state,currentParticipant:currentParticipant.value});entryForm.set('participant',state.currentParticipant);operationForm.set('participant',state.currentParticipant);renderAll();});}
     catch(error){currentParticipant.value=state.currentParticipant;storageMessage(error.message);}
   });
   const budgetRange=createRange('budget-period'),journalRange=createRange('journal-period'),analyticsRange=createRange('analytics-period',true);
@@ -700,9 +724,10 @@ const startBudgetUI = function(B) {
   };
   $('action-cancel').addEventListener('click',closeAction);
   $('action-dialog').addEventListener('cancel',()=>{dialogAction=null;});
-  $('action-form').addEventListener('submit',event=>{
+  $('action-form').addEventListener('submit',async event=>{
     event.preventDefault();$('action-error').textContent='';
-    try{dialogAction?.();renderAll();closeAction();}catch(error){$('action-error').textContent=error.message||'Не удалось выполнить действие.';}
+    const action=dialogAction;
+    try{await mutate(()=>{if(action!==dialogAction)return;action?.();renderAll();closeAction();});}catch(error){$('action-error').textContent=error.message||'Не удалось выполнить действие.';}
   });
   const operationDescription=op=>[B.types[op.type],B.money(op.cents),B.displayDate(op.date),state.participants.find(p=>p.id===op.participant)?.name,op.subcategory||state.debts.find(d=>d.id===op.debt)?.name||state.assets.find(a=>a.id===op.asset)?.name,op.comment].filter(Boolean).join(' · ');
   const editOperation=id=>{
@@ -982,8 +1007,8 @@ const startBudgetUI = function(B) {
     const counts=B.counters(state),box=metrics(counts);box.prepend(metric('Операций',String(counts.count)));
     $('counter-summary').replaceChildren(box);$('counter-caption').textContent=state.counterSince?'Для всего бюджета · Отсчёт с '+new Date(state.counterSince).toLocaleString('ru-RU'):'Для всего бюджета · За всё время';
   };
-  $('reset-counters').addEventListener('click',()=>{
-    try{persist(B.resetCounters(state));renderAll();$('counter-status').textContent='Счётчики обнулены. Записи и календарные итоги сохранены.';}
+  $('reset-counters').addEventListener('click',async()=>{
+    try{await mutate(()=>{persist(B.resetCounters(state));renderAll();$('counter-status').textContent='Счётчики обнулены. Записи и календарные итоги сохранены.';});}
     catch(error){$('counter-status').textContent='Не удалось обнулить счётчики: '+error.message;}
   });
   const resetInterface=()=>{
@@ -994,9 +1019,10 @@ const startBudgetUI = function(B) {
     reportKind.value='month';reportYear.value=String(new Date().getFullYear());updateReportPart();$('counter-status').textContent='';
   };
   const applyFullReset=()=>{
-    try{state=B.resetAll(localStorage);readable=true;$('storage-error').hidden=true;resetInterface();$('reset-status').textContent='Все данные бюджета удалены.';}
+    assertCurrent();
+    try{state=B.resetAll(localStorage);storedBudget=JSON.stringify(state);readable=true;$('storage-error').hidden=true;resetInterface();$('reset-status').textContent='Все данные бюджета удалены.';}
     catch(error){
-      if(error.pendingState){state=error.pendingState;readable=false;resetInterface();renderAll();storageMessage('Очистка не завершена. В настройках нажмите «Завершить очистку». Старые данные не будут импортированы.');}
+      if(error.pendingState){state=error.pendingState;storedBudget=JSON.stringify(state);readable=false;resetInterface();renderAll();storageMessage('Очистка не завершена. В настройках нажмите «Завершить очистку». Старые данные не будут импортированы.');}
       throw new Error('Не удалось завершить сброс. '+(error.pendingState?'Нажмите «Завершить очистку» в настройках.':'Данные не изменены. Проверьте доступ к хранилищу.'));
     }
   };
@@ -1007,9 +1033,9 @@ const startBudgetUI = function(B) {
       confirmation=field(body,'reset-confirmation','Введите СБРОСИТЬ').input;return confirmation;
     },()=>{if(confirmation.value.trim()!=='СБРОСИТЬ')B.fail('Для удаления введите СБРОСИТЬ.');applyFullReset();},true);
   });
-  $('finish-reset').addEventListener('click',()=>{
+  $('finish-reset').addEventListener('click',async()=>{
     if(!state.resetPending)return;
-    try{applyFullReset();renderAll();}catch(error){$('reset-status').textContent=error.message;}
+    try{await mutate(()=>{applyFullReset();renderAll();});}catch(error){$('reset-status').textContent=error.message;}
   });
   const renderAll=()=>{
     renderSettings();renderCounters();
