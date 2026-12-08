@@ -354,6 +354,40 @@ const Budget = (() => {
 return createBudgetModel(categories, priorities);
 })();
 
+// Одна строковая версия служит и предпросмотром, и текстом для буфера обмена.
+const monthlyMessengerReport = (B,state,range,participant='',today=B.date()) => {
+  const relevant=state.operations.filter(op=>!participant||op.participant===participant);
+  const current=relevant.filter(op=>B.inRange(op,range.from,range.to));
+  const totals=B.stats(current),previous=B.stats(relevant.filter(op=>B.inRange(op,range.previousFrom,range.previousTo)));
+  const money=value=>B.money(value).replace(/[\u00a0\u202f]/g,' ');
+  const signed=value=>(value>0?'+':value<0?'−':'')+money(Math.abs(value));
+  const comparison=(label,key,withPercent=true)=>{
+    const delta=B.int(totals[key]-previous[key]);
+    let suffix='';
+    if(withPercent){
+      const rate=previous[key] ? Math.round(delta/previous[key]*1000)/10 : null;
+      suffix=rate===null?' (Нет базы для сравнения)':` (${rate>0?'+':rate<0?'−':''}${Math.abs(rate).toLocaleString('ru-RU',{maximumFractionDigits:1})}%)`;
+    }
+    return `${label}: было ${money(previous[key])}; изменение ${signed(delta)}${suffix}`;
+  };
+  const categories=new Map();
+  for(const op of B.budgetEntries(current).filter(op=>op.type==='expense'))categories.set(op.category,B.int((categories.get(op.category)||0)+op.cents));
+  const top=[...categories].filter(([,value])=>value>0).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'ru')).slice(0,3);
+  const monthName=value=>new Date(value+'T12:00:00').toLocaleDateString('ru-RU',{month:'long'});
+  const previousMonths=['январём','февралём','мартом','апрелем','маем','июнем','июлем','августом','сентябрём','октябрём','ноябрём','декабрём'];
+  const scope=participant?state.participants.find(p=>p.id===participant)?.name:'Все участники';
+  return [
+    `Отчёт за ${monthName(range.from)} ${Number(range.from.slice(0,4))}`,
+    `Участник: ${scope}`,
+    ...(range.to>today?['Период ещё не завершён','Сравнение с полным предыдущим месяцем']:[]),
+    '',`Доходы: ${money(totals.income)}`,`Расходы: ${money(totals.expense)}`,`Результат: ${money(totals.result)}`,
+    '','Самые затратные категории:',
+    ...(top.length?top.map(([name,value],i)=>`${i+1}. ${name}: ${money(value)}`):['Расходов нет']),
+    '',`Сравнение с ${previousMonths[Number(range.previousFrom.slice(5,7))-1]} ${Number(range.previousFrom.slice(0,4))}:`,
+    comparison('Доходы','income'),comparison('Расходы','expense'),comparison('Результат','result',false)
+  ].join('\n');
+};
+
 // Minimal Office Open XML workbook in an uncompressed ZIP; no external dependencies.
 const BudgetExport = (() => {
   const xml = value => String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
@@ -879,18 +913,49 @@ const startBudgetUI = function(B) {
     if(reportKind.value==='quarter')items=Array.from({length:4},(_,i)=>({id:String(i+1),name:['I','II','III','IV'][i]+' квартал'}));
     reportPartField.box.hidden=reportKind.value==='year';options(reportPart,items);reportPart.value=String(reportKind.value==='month'?today.getMonth()+1:Math.floor(today.getMonth()/3)+1);
   };
+  let reportRevision=0;
   const renderReport=()=>{
+    reportRevision++;
+    $('messenger-report').hidden=true;
+    $('messenger-preview').textContent='';
+    $('copy-report-status').textContent='';
+    $('manual-report-copy').hidden=true;
+    $('report-copy-text').value='';
+    $('copy-report').disabled=false;
     $('report-error').textContent='';
     try{const range=B.reportRange(reportKind.value,Number(reportYear.value),reportKind.value==='year'?1:Number(reportPart.value));const title=reportKind.value==='year'?`Отчёт за ${reportYear.value} год`:`Отчёт · ${reportPart.selectedOptions[0]?.textContent||''} ${reportYear.value}`;
       renderAnalysis($('report-output'),range,{from:range.previousFrom,to:range.previousTo},title,reportKind.value==='month',reportParticipant.value);
       if(range.to>B.date())$('report-output').firstChild.append(text('p','Сравнение с полным предыдущим календарным периодом.','hint'));
       const ledger=el('section','panel');ledger.append(text('h3','Операции отчёта'));const host=el('div');host.id='report-operation-list';ledger.append(host);$('report-output').append(ledger);
       renderHistory('report-operation-list',state.operations.filter(op=>B.inRange(op,range.from,range.to)&&(!reportParticipant.value||op.participant===reportParticipant.value)),false);
+      if(reportKind.value==='month'){
+        $('messenger-preview').textContent=monthlyMessengerReport(B,state,range,reportParticipant.value);
+        $('messenger-report').hidden=false;
+      }
       return {range,title,participant:reportParticipant.value,daily:reportKind.value==='month'};
     }catch(error){$('report-output').replaceChildren();$('report-error').textContent=error.message;return null;}
   };
   reportKind.value='month';reportYear.value=String(new Date().getFullYear());updateReportPart();
   reportKind.addEventListener('change',()=>{updateReportPart();renderReport();});[reportPart,reportYear,reportParticipant].forEach(n=>n.addEventListener('change',renderReport));
+  reportYear.addEventListener('input',renderReport);
+  $('copy-report').addEventListener('click',async()=>{
+    const content=$('messenger-preview').textContent,revision=reportRevision;
+    if(!content||$('messenger-report').hidden)return;
+    $('copy-report').disabled=true;
+    $('copy-report-status').textContent='';
+    $('manual-report-copy').hidden=true;
+    try{
+      await navigator.clipboard.writeText(content);
+      if(revision===reportRevision)$('copy-report-status').textContent='Отчёт скопирован';
+    }catch(error){
+      if(revision===reportRevision){
+        $('copy-report-status').textContent='Не удалось скопировать автоматически. Выделите текст ниже и скопируйте вручную.';
+        $('report-copy-text').value=content;
+        $('manual-report-copy').hidden=false;
+        $('report-copy-text').focus();$('report-copy-text').select();
+      }
+    }finally{if(revision===reportRevision)$('copy-report').disabled=false;}
+  });
   $('print-report').addEventListener('click',()=>{renderReport();if(!$('report-error').textContent)window.print();});
   $('save-pdf').addEventListener('click',()=>{if(renderReport())window.print();});
   $('download-xlsx').addEventListener('click',()=>{

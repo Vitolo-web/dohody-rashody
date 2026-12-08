@@ -12,7 +12,17 @@
     @import "tailwindcss/utilities.css" layer(utilities);
   </style>
   <style type="text/tailwindcss">
-    @theme { }
+    @theme {
+      --color-primary: #70a9ff;
+      --color-on-primary: #102039;
+      --color-surface: var(--panel);
+      --color-on-surface: var(--text);
+      --color-outline: var(--border);
+      --font-sans: "Segoe UI", Arial, sans-serif;
+      --spacing: 4px;
+      --text-body: 16px;
+      --radius-report: 12px;
+    }
   </style>
   <link rel="stylesheet" href="styles.css">
   <script src="script.js" defer></script>
@@ -56,7 +66,18 @@
       <div id="goal-cards" class="goal-cards"></div>
     </section>
     <section id="view-analytics" class="view" aria-labelledby="analytics-title" hidden><section class="panel"><h2 id="analytics-title">Финансовая аналитика</h2><div id="analytics-period"></div><div id="analytics-participant-host"></div></section><div id="analytics-output"></div></section>
-    <section id="view-reports" class="view" aria-labelledby="reports-title" hidden><section class="panel report-controls"><h2 id="reports-title">Отчёты</h2><div id="report-controls" class="form-grid"></div><div class="presets"><button id="download-xlsx" class="primary" type="button">Скачать XLSX</button><button id="save-pdf" type="button">Сохранить PDF</button><button id="print-report" type="button">Печать</button></div><p class="hint">Для PDF в окне печати выберите «Сохранить как PDF». Доступность зависит от браузера.</p><p id="report-error" class="error" role="alert"></p></section><article id="report-output" aria-label="Выбранный отчёт"></article></section>
+    <section id="view-reports" class="view" aria-labelledby="reports-title" hidden><section class="panel report-controls"><h2 id="reports-title">Отчёты</h2><div id="report-controls" class="form-grid"></div><div class="presets"><button id="download-xlsx" class="primary" type="button">Скачать XLSX</button><button id="save-pdf" type="button">Сохранить PDF</button><button id="print-report" type="button">Печать</button></div><p class="hint">Для PDF в окне печати выберите «Сохранить как PDF». Доступность зависит от браузера.</p><p id="report-error" class="error" role="alert"></p></section><section id="messenger-report" class="mb-4 min-w-0 rounded-report border border-outline bg-surface p-4 text-on-surface" aria-labelledby="messenger-title" hidden>
+      <h2 id="messenger-title">Месячный отчёт для мессенджера</h2>
+      <pre id="messenger-preview" class="my-4 whitespace-pre-wrap break-words font-sans text-body leading-relaxed"></pre>
+      <div class="report-controls">
+        <button id="copy-report" class="min-h-12 rounded-report! bg-primary! px-4 text-on-primary!" type="button">Скопировать отчёт</button>
+        <p id="copy-report-status" class="my-4 break-words" role="status" aria-live="polite"></p>
+        <div id="manual-report-copy" class="mt-4" hidden>
+          <label for="report-copy-text">Текст отчёта для ручного копирования</label>
+          <textarea id="report-copy-text" class="mt-2 min-h-48" rows="14" readonly></textarea>
+        </div>
+      </div>
+    </section><article id="report-output" aria-label="Выбранный отчёт"></article></section>
     <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
       <section class="panel"><h2 id="settings-title">Название проекта</h2><div id="project-form-host"></div></section>
       <section class="panel"><h2>Участники</h2><p class="hint">Один общий бюджет в этом браузере. Участник — автор операции, счета и цели общие.</p><div id="current-participant-host"></div><div id="participant-list"></div><h3>Добавить участника</h3><div id="participant-form-host"></div><h3>Изменить имя</h3><div id="rename-form-host"></div></section>
